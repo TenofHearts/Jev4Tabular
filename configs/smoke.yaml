@@ -1,0 +1,14 @@
+api:
+  endpoint: https://api.typesafe.ai
+  model: jev-latest
+  timeout: 60
+  retries: 3
+concurrency: 2
+selection:
+  datasets: []                 # Empty discovers all classification datasets
+  splits: [r0f0]
+  max_datasets: 1              # Deterministically choose the smallest by test rows
+cache_dir: cache/predictions
+output_dir: outputs/smoke
+instructions: {}
+label_descriptions: {}         # dataset: {original_label: human-readable meaning}

@@ -1,0 +1,32 @@
+"""Hosted-system adapter for the pinned TabArena ExternalSystemModel contract."""
+import pandas as pd
+from tabarena.benchmark.exec_models import ExternalSystemModel
+from .classifier import JevClassifier
+
+
+class JevSystemModel(ExternalSystemModel):
+    # Raw names and labels are essential prompt semantics. The parent establishes these
+    # defaults too; make the requirement explicit so framework encodings cannot leak in.
+    preprocess_data = False
+    preprocess_label = False
+    uses_ray = False
+
+    def __init__(self, *, backend, classifier_options=None, **kwargs):
+        super().__init__(**kwargs)
+        self.backend = backend
+        self.classifier_options = classifier_options or {}
+
+    def _fit_system(self, X, y, *, target_name, problem_type, **kwargs):
+        if problem_type not in {"binary", "multiclass"}:
+            raise ValueError("Only binary and multiclass classification are supported")
+        self.classifier = JevClassifier(
+            self.backend, target_name=target_name, **self.classifier_options,
+        ).fit(X, y)
+        return self
+
+    def _predict_proba(self, X):
+        return pd.DataFrame(self.classifier.predict_proba(X), index=X.index,
+                            columns=self.classifier.classes_)
+
+    def _predict(self, X):
+        return pd.Series(self.classifier.predict(X), index=X.index)

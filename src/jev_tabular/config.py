@@ -1,0 +1,80 @@
+"""Strict local configuration, with credentials kept outside experiment metadata."""
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+import math
+import yaml
+
+
+@dataclass
+class APIConfig:
+    endpoint: str = "https://api.typesafe.ai"
+    model: str = "jev-latest"
+    timeout: float = 60
+    retries: int = 3
+
+    def __post_init__(self):
+        url = urlsplit(self.endpoint)
+        if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+            raise ValueError("api.endpoint must be an HTTPS URL without credentials, query or fragment")
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ValueError("api.model must be nonempty")
+        if not math.isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError("api.timeout must be positive and finite")
+        if type(self.retries) is not int or self.retries < 0:
+            raise ValueError("api.retries must be a nonnegative integer")
+
+
+@dataclass
+class Selection:
+    datasets: list[str] = field(default_factory=list)
+    splits: list[str] = field(default_factory=list)
+    max_datasets: int | None = None
+
+    def __post_init__(self):
+        import re
+        for name in ("datasets", "splits"):
+            values = getattr(self, name)
+            if not isinstance(values, list) or any(not isinstance(x, str) for x in values):
+                raise ValueError(f"selection.{name} must be a list of strings")
+        if any(not re.fullmatch(r"r\d+f\d+", x) for x in self.splits):
+            raise ValueError("splits must use r{repeat}f{fold} notation")
+        if self.max_datasets is not None and (type(self.max_datasets) is not int or self.max_datasets < 1):
+            raise ValueError("max_datasets must be positive or null")
+
+
+@dataclass
+class Config:
+    api: APIConfig = field(default_factory=APIConfig)
+    concurrency: int = 2
+    selection: Selection = field(default_factory=Selection)
+    cache_dir: str = "cache/predictions"
+    output_dir: str = "outputs/smoke"
+    instructions: dict[str, str] = field(default_factory=dict)
+    label_descriptions: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if type(self.concurrency) is not int or self.concurrency < 1:
+            raise ValueError("concurrency must be a positive integer")
+        for key in ("cache_dir", "output_dir"):
+            if not isinstance(getattr(self, key), str) or not getattr(self, key):
+                raise ValueError(f"{key} must be a nonempty path")
+        if not isinstance(self.instructions, dict) or any(not isinstance(v, str) for v in self.instructions.values()):
+            raise ValueError("instructions must map datasets to strings")
+        if not isinstance(self.label_descriptions, dict) or any(
+            not isinstance(v, dict) or any(not isinstance(t, str) for t in v.values())
+            for v in self.label_descriptions.values()
+        ):
+            raise ValueError("label_descriptions must map datasets to label/description mappings")
+
+    def redacted(self):
+        return asdict(self)  # No key or arbitrary headers are accepted in this schema.
+
+
+def load_config(path):
+    data = yaml.safe_load(Path(path).read_text())
+    if not isinstance(data, dict):
+        raise ValueError("Configuration must be a YAML mapping")
+    data["api"] = APIConfig(**data.get("api", {}))
+    data["selection"] = Selection(**data.get("selection", {}))
+    return Config(**data)

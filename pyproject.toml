@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jev-tabular"
+version = "0.1.0"
+description = "Zero-shot TypeSafe Jev classification on TabArena"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy==2.2.1", "pandas==2.2.3", "PyYAML==6.0.3", "typesafe-sdk==0.7.5"]
+
+[project.optional-dependencies]
+tabarena = [
+  "tabarena @ git+https://github.com/autogluon/tabarena@f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4#subdirectory=packages/tabarena",
+  "bencheval @ git+https://github.com/autogluon/tabarena@f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4#subdirectory=packages/bencheval",
+]
+
+[dependency-groups]
+dev = ["pytest==9.1.1", "ruff==0.16.6"]
+
+[project.scripts]
+jev-tabular = "jev_tabular.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.uv]
+prerelease = "allow"

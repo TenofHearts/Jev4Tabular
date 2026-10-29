@@ -1,0 +1,14 @@
+api:
+  endpoint: https://api.typesafe.ai
+  model: jev-latest
+  timeout: 60
+  retries: 3
+concurrency: 2
+selection:
+  datasets: []
+  splits: []                  # All official splits
+  max_datasets: null
+cache_dir: cache/predictions
+output_dir: outputs/full
+instructions: {}
+label_descriptions: {}

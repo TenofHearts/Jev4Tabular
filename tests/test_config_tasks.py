@@ -1,0 +1,65 @@
+import contextlib
+import io
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+from jev_tabular.cli import main
+from jev_tabular.config import APIConfig, Config, Selection, load_config
+from jev_tabular.tasks import discover
+
+
+def fixture_collection():
+    result = []
+    for name, problem, n in [("a", "binary", 2), ("b", "multiclass", 3), ("c", "regression", 1)]:
+        splits = {f"r0f{i}": NS(split_index=f"r0f{i}", fold=i, repeat=0, num_instances_test=n) for i in range(2)}
+        result.append(NS(tabarena_task_name=name, problem_type=problem, task_id_str=name,
+                         eval_metric="log_loss", splits_metadata=splits))
+    return result
+
+
+class ConfigTaskTests(unittest.TestCase):
+    def test_configs(self):
+        for path in ("configs/smoke.yaml", "configs/full.yaml"):
+            config = load_config(path)
+            self.assertEqual(config.concurrency, 2)
+            self.assertNotIn("api_key", str(config.redacted()))
+
+    def test_invalid_settings(self):
+        for kwargs in ({"endpoint": "http://example.test"}, {"endpoint": "https://key@example.test"},
+                       {"endpoint": "https://example.test?token=secret"}, {"timeout": 0},
+                       {"retries": -1}, {"model": ""}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                APIConfig(**kwargs)
+        for kwargs in ({"concurrency": 0}, {"instructions": []}, {"label_descriptions": {"x": "bad"}}):
+            with self.assertRaises(ValueError):
+                Config(**kwargs)
+        with self.assertRaises(ValueError):
+            Selection(splits=["0"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            path.write_text("api: {api_key: secret}")
+            with self.assertRaises(TypeError):
+                load_config(path)
+
+    def test_discovery_filters_and_all_splits(self):
+        jobs = discover(Selection(), fixture_collection())
+        self.assertEqual(len(jobs), 4)
+        self.assertEqual({j.problem_type for j in jobs}, {"binary", "multiclass"})
+        small = discover(Selection(splits=["r0f0"], max_datasets=1), fixture_collection())
+        self.assertEqual([(j.dataset, j.split) for j in small], [("a", "r0f0")])
+        chosen = discover(Selection(datasets=["b"]), fixture_collection())
+        self.assertEqual(len(chosen), 2)
+        with self.assertRaises(ValueError):
+            discover(Selection(datasets=["c"]), fixture_collection())
+
+    def test_local_preflight_and_dryrun_never_create_sdk_client(self):
+        with patch("jev_tabular.tasks.discover", return_value=discover(Selection(), fixture_collection())), \
+             patch.dict("os.environ", {"TYPESAFE_API_KEY": "TOP-SECRET"}), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["check-config"]), 0)
+            self.assertEqual(main(["run", "--dry-run"]), 0)
+            self.assertNotIn("TOP-SECRET", out.getvalue())
+            self.assertIn('"prediction_requests_upper_bound": 10', out.getvalue())

@@ -1,13 +1,15 @@
 """Run official held-out splits with per-job atomic completion and row-level recovery."""
-from importlib.metadata import PackageNotFoundError, version
-import json
-from pathlib import Path
 import time
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
 from .classifier import scalar
-from .storage import atomic_json, digest
+from .errors import RowPredictionError, blocks_run, error_details
+from .runs import RunError, job_directory, prepare_resume, resume_directories, write_results
+from .storage import atomic_json
 from .tasks import TABARENA_REVISION, load_task
 
 
@@ -44,31 +46,58 @@ def score_predictions(task, y, probabilities):
             "error": float(scorer.error(encoded_y, pred))}
 
 
-def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, scorer=score_predictions):
+def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, scorer=score_predictions,
+        resume=False, resume_paths=(), progress=None):
     if model_factory is None:
         from .adapter import JevSystemModel
         model_factory = JevSystemModel
+    root = Path(config.output_dir)
+    if not resume and root.exists() and any(root.rglob("metadata.json")):
+        raise RunError(f"Output already contains a run: {root}. Use --resume or --output-dir.")
+    sources = list(resume_paths)
+    if resume and root.exists():
+        sources.append(root)
+    sources = resume_directories(sources)
+    reused = prepare_resume(config, jobs, sources) if sources else {}
+    if reused and any(record[2]["model_identity"]["model"] != backend.identity["model"]
+                      for record in reused.values()):
+        raise RunError("Resolved model differs from resume results")
     identity = dict(backend.identity)
     experiment = {"configuration": config.redacted(), "model_identity": identity,
                   "tabarena_revision": TABARENA_REVISION, "packages": package_versions(),
-                  "jobs": [j.public() for j in jobs], "protocol": "zero-shot-v1"}
-    root = Path(config.output_dir) / digest(experiment)[:20]
+                  "jobs": [j.public() for j in jobs], "protocol": "zero-shot-v1",
+                  "decision_policy": {"prediction": "probability_argmax",
+                                      "request_layout": "question_features_v1" if config.batch_size > 1 else "state_features_v1",
+                                      "confidence": "api_choice_confidence",
+                                      "rounding": "normalize_two_decimal_roundoff_capped_at_0.05"}}
     root.mkdir(parents=True, exist_ok=True)
+    experiment["resume_sources"] = [str(p.resolve()) for p in sources if p.resolve() != root.resolve()]
     atomic_json(root / "metadata.json", experiment)
     summary = {"status": "running", "completed": [], "failed": [], "interrupted": [],
-               "planned_jobs": len(jobs), "resolution_request": getattr(backend, "resolution_record", None)}
+               "planned_jobs": len(jobs), "reused": [], "incomplete": [], "resolution_request": getattr(backend, "resolution_record", None)}
     atomic_json(root / "summary.json", summary)
+    completed = []
+    write_results(root, completed)
     try:
-        for job in jobs:
-            directory = root / digest(job.public())[:20]
+        for position, job in enumerate(jobs, 1):
+            directory = job_directory(root, job)
             marker = directory / "result.json"
-            if marker.exists():
-                result = json.loads(marker.read_text())
-                if result.get("status") == "complete":
-                    summary["completed"].append(job.public())
-                    continue
+            key = (str(job.task_id), job.dataset, job.split)
+            if key in reused:
+                source, result, _ = reused[key]
+                if progress:
+                    progress(position, len(jobs), job, "reused")
+                summary["completed"].append(job.public())
+                summary["reused"].append({"job": job.public(), "result_path": str(source)})
+                completed.append((source, result))
+                write_results(root, completed)
+                atomic_json(root / "summary.json", summary)
+                continue
+            if progress:
+                progress(position, len(jobs), job, "running")
             started = time.monotonic()
             model = None
+            stage = "loading"
             try:
                 atomic_json(directory / "status.json", {"status": "running", "job": job.public()})
                 task = task_loader(job)
@@ -78,55 +107,93 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                     backend=backend, problem_type=task.problem_type,
                     eval_metric=get_metric(task.eval_metric, problem_type=task.problem_type),
                     validation_metadata=task.get_validation_metadata(),
-                    classifier_options={"cache_dir": config.cache_dir, "concurrency": config.concurrency,
+                    classifier_options={"cache_dir": config.cache_dir, "concurrency": config.concurrency, "batch_size": config.batch_size,
                                         "instructions": config.instructions.get(job.dataset, ""),
                                         "label_descriptions": config.label_descriptions.get(job.dataset, {})},
                 )
+                stage = "fitting"
                 model.fit(X_train, y_train)
                 fitted = time.monotonic()
+                stage = "predicting"
                 probabilities = model.predict_proba(X_test)
                 predicted = time.monotonic()
+                stage = "scoring"
                 metrics = scorer(task, y_test, probabilities)
+                stage = "saving"
                 # JSON preserves original label types and column order; row order matches X_test.
                 atomic_json(directory / "predictions.json", {
-                    "classes": [scalar(c) for c in probabilities.columns],
+                    "status": "complete", "classes": [scalar(c) for c in probabilities.columns],
                     "option_to_label": model.classifier.option_to_label_,
                     "index": [scalar(i) for i in X_test.index],
                     "predictions": [scalar(x) for x in probabilities.idxmax(axis=1)],
                     "probabilities": probabilities.to_numpy().tolist(),
+                    **model.classifier.decision_details(len(X_test)),
                 })
                 records = model.classifier.records
                 atomic_json(directory / "requests.json", records)
+                atomic_json(directory / "batches.json", model.classifier.batch_records)
+                atomic_json(directory / "row_failures.json", [])
                 result = {"status": "complete", "job": job.public(), "metrics": metrics,
                           "fit_seconds": fitted - started, "predict_seconds": predicted - fitted,
                           "total_seconds": time.monotonic() - started,
-                          "prediction_requests": sum(not r["cached"] for r in records),
-                          "cache_hits": sum(r["cached"] for r in records),
-                          "tokens": {key: sum((r.get("usage") or {}).get(key, 0) or 0
-                                              for r in records if not r["cached"])
-                                     for key in ("input_tokens", "output_tokens")}}
+                          **model.classifier.request_statistics()}
+
                 atomic_json(marker, result)  # Written last; this is the sole completion marker.
                 atomic_json(directory / "status.json", {"status": "complete", "job": job.public()})
                 summary["completed"].append(job.public())
+                if progress:
+                    progress(position, len(jobs), job, "complete")
+                completed.append((marker, result))
+                write_results(root, completed)
+            except RowPredictionError as exc:
+                # Preserve every successful prediction, but never score missing rows.
+                valid = np.isfinite(exc.probabilities).all(axis=1)
+                labels = model.classifier.classes_
+                atomic_json(directory / "predictions.json", {
+                    "status": "incomplete", "classes": [scalar(c) for c in labels],
+                    **model.classifier.decision_details(len(X_test)),
+                    "option_to_label": model.classifier.option_to_label_,
+                    "index": [scalar(i) for i in X_test.index],
+                    "predictions": [scalar(labels[row.argmax()]) if ok else None
+                                    for row, ok in zip(exc.probabilities, valid)],
+                    "probabilities": [row.tolist() if ok else None
+                                      for row, ok in zip(exc.probabilities, valid)],
+                })
+                atomic_json(directory / "row_failures.json", exc.failures)
+                atomic_json(directory / "requests.json", model.classifier.records)
+                atomic_json(directory / "batches.json", model.classifier.batch_records)
+                failure = {"status": "incomplete", "job": job.public(), "stage": stage,
+                           "successful_rows": int(valid.sum()), "failed_rows": len(exc.failures),
+                           "total_rows": len(X_test), "seconds": time.monotonic() - started,
+                           **model.classifier.request_statistics(), **error_details(exc)}
+                atomic_json(directory / "status.json", failure)
+                summary["incomplete"].append(failure)
+                if progress:
+                    progress(position, len(jobs), job, f"incomplete: {failure['message']}")
             except BaseException as exc:
                 interrupted = not isinstance(exc, Exception)
                 state = "interrupted" if interrupted else "failed"
-                # SDK errors may contain request bodies or credentials: persist only structured
-                # status/type, never exception text or arbitrary response headers.
-                failure = {"status": state, "job": job.public(), "error_type": type(exc).__name__,
-                           "http_status": getattr(exc, "status", None),
-                           "seconds": time.monotonic() - started}
+                failure = {"status": state, "job": job.public(), "stage": stage,
+                           "seconds": time.monotonic() - started, **error_details(exc)}
                 atomic_json(directory / "status.json", failure)
                 if model is not None and hasattr(model, "classifier"):
                     atomic_json(directory / "requests.json", model.classifier.records)
+                    atomic_json(directory / "batches.json", model.classifier.batch_records)
+                    atomic_json(directory / "row_failures.json", getattr(model.classifier, "failures", []))
                 summary[state].append(failure)
+                if progress:
+                    progress(position, len(jobs), job, f"{state} at {stage}: {failure['message']}")
                 if interrupted:
                     raise
+                if blocks_run(exc):
+                    summary["stop_reason"] = failure
+                    break
             finally:
                 if model is not None:
                     model.cleanup()
                 atomic_json(root / "summary.json", summary)
-        summary["status"] = "failed" if summary["failed"] else "complete"
+        summary["status"] = ("failed" if summary["failed"] else
+                             "incomplete" if summary["incomplete"] else "complete")
     except BaseException:
         summary["status"] = "interrupted"
         raise

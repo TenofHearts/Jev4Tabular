@@ -1,8 +1,9 @@
 """Strict local configuration, with credentials kept outside experiment metadata."""
+import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
-import math
+
 import yaml
 
 
@@ -46,7 +47,8 @@ class Selection:
 @dataclass
 class Config:
     api: APIConfig = field(default_factory=APIConfig)
-    concurrency: int = 2
+    concurrency: int = 24
+    batch_size: int = 50
     selection: Selection = field(default_factory=Selection)
     cache_dir: str = "cache/predictions"
     output_dir: str = "outputs/smoke"
@@ -54,6 +56,8 @@ class Config:
     label_descriptions: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        if type(self.batch_size) is not int or self.batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
         if type(self.concurrency) is not int or self.concurrency < 1:
             raise ValueError("concurrency must be a positive integer")
         for key in ("cache_dir", "output_dir"):
@@ -74,7 +78,7 @@ class Config:
 def load_config(path):
     data = yaml.safe_load(Path(path).read_text())
     if not isinstance(data, dict):
-        raise ValueError("Configuration must be a YAML mapping")
+        raise TypeError("Configuration must be a YAML mapping")
     data["api"] = APIConfig(**data.get("api", {}))
     data["selection"] = Selection(**data.get("selection", {}))
     return Config(**data)

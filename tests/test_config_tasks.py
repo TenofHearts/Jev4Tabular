@@ -1,9 +1,9 @@
 import contextlib
 import io
-from pathlib import Path
 import tempfile
-from types import SimpleNamespace as NS
 import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from jev_tabular.cli import main
@@ -24,7 +24,8 @@ class ConfigTaskTests(unittest.TestCase):
     def test_configs(self):
         for path in ("configs/smoke.yaml", "configs/full.yaml"):
             config = load_config(path)
-            self.assertEqual(config.concurrency, 2)
+            self.assertEqual(config.concurrency, 24)
+            self.assertEqual(config.batch_size, 50)
             self.assertNotIn("api_key", str(config.redacted()))
 
     def test_invalid_settings(self):
@@ -33,7 +34,7 @@ class ConfigTaskTests(unittest.TestCase):
                        {"retries": -1}, {"model": ""}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 APIConfig(**kwargs)
-        for kwargs in ({"concurrency": 0}, {"instructions": []}, {"label_descriptions": {"x": "bad"}}):
+        for kwargs in ({"batch_size": 0}, {"batch_size": True}, {"concurrency": 0}, {"instructions": []}, {"label_descriptions": {"x": "bad"}}):
             with self.assertRaises(ValueError):
                 Config(**kwargs)
         with self.assertRaises(ValueError):
@@ -60,6 +61,6 @@ class ConfigTaskTests(unittest.TestCase):
              patch.dict("os.environ", {"TYPESAFE_API_KEY": "TOP-SECRET"}), \
              contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(main(["check-config"]), 0)
-            self.assertEqual(main(["run", "--dry-run"]), 0)
+            self.assertEqual(main(["run", "--dry-run", "--output-dir", "/tmp/jev-test-dryrun-unused"]), 0)
             self.assertNotIn("TOP-SECRET", out.getvalue())
-            self.assertIn('"prediction_requests_upper_bound": 10', out.getvalue())
+            self.assertIn('"prediction_rows_upper_bound": 10', out.getvalue())

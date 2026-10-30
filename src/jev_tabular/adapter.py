@@ -1,6 +1,7 @@
 """Hosted-system adapter for the pinned TabArena ExternalSystemModel contract."""
 import pandas as pd
 from tabarena.benchmark.exec_models import ExternalSystemModel
+
 from .classifier import JevClassifier
 
 

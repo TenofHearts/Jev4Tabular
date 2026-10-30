@@ -1,12 +1,14 @@
 import copy
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
 from jev_tabular.classifier import JevClassifier
+from jev_tabular.errors import RowPredictionError, error_details
 
 
 class FakeBackend:
@@ -42,7 +44,7 @@ class ClassifierTests(unittest.TestCase):
 
     def classifier(self, backend=None, **kwargs):
         return JevClassifier(backend or FakeBackend(), cache_dir=self.tmp.name,
-                             concurrency=1, target_name="outcome", **kwargs)
+                             concurrency=1, target_name="outcome", batch_size=1, **kwargs)
 
     def test_binary_order_and_roundtrip(self):
         c = self.classifier().fit(self.X, ["yes", "no"])
@@ -90,15 +92,17 @@ class ClassifierTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.predict_proba(self.X)
                 self.assertEqual(list(Path(self.tmp.name).glob("*.json")), [])
-        for updates in ({"choice": "unknown"}, {"choice": "class_0"}, {"model": "different"}):
+        for updates in ({"choice": "unknown"}, {"model": "different"}):
             c = self.classifier(FakeBackend(response=dict(valid, **updates))).fit(self.X, [0, 1])
             with self.assertRaises(ValueError):
                 c.predict_proba(self.X)
 
     def test_authentication_failure_propagates_without_cache(self):
         c = self.classifier(FakeBackend(response=PermissionError("auth"))).fit(self.X, [0, 1])
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(RowPredictionError) as failure:
             c.predict(self.X)
+        self.assertEqual(len(failure.exception.failures), 2)
+        self.assertEqual(failure.exception.failures[0]["error_type"], "PermissionError")
         self.assertEqual(list(Path(self.tmp.name).glob("*.json")), [])
 
     def test_cache_survives_interruption_and_separates_models_and_prompts(self):
@@ -147,7 +151,108 @@ class ClassifierTests(unittest.TestCase):
                     self.active -= 1
                 return result
         backend = CountingBackend()
-        c = JevClassifier(backend, cache_dir=self.tmp.name, concurrency=2)
+        c = JevClassifier(backend, cache_dir=self.tmp.name, concurrency=2, batch_size=1)
         X = pd.DataFrame({"x": range(6)})
         c.fit(X, [0, 1, 0, 1, 0, 1]).predict(X)
         self.assertEqual(backend.maximum, 2)
+
+    def test_failed_row_does_not_stop_later_rows_and_resume_only_requests_gap(self):
+        class OneBadRow(FakeBackend):
+            bad = True
+            def predict(self, request):
+                if request["state"]["features"]["x"] == 1 and self.bad:
+                    self.calls.append(copy.deepcopy(request))
+                    raise TimeoutError("unsafe raw exception body")
+                return super().predict(request)
+        backend = OneBadRow()
+        X = pd.DataFrame({"x": [0, 1, 2, 3]}, index=[10, 20, 30, 40])
+        c = JevClassifier(backend, cache_dir=self.tmp.name, concurrency=2, batch_size=1).fit(X, [0, 1, 0, 1])
+        with self.assertRaises(RowPredictionError) as raised:
+            c.predict_proba(X)
+        failure = raised.exception
+        self.assertEqual(len(backend.calls), 4)
+        self.assertEqual(failure.failures[0]["row_position"], 1)
+        self.assertEqual(failure.failures[0]["row_index"], 20)
+        self.assertTrue(np.isnan(failure.probabilities[1]).all())
+        np.testing.assert_allclose(failure.probabilities[[0, 2, 3]], [[0.1, 0.9]] * 3)
+        self.assertEqual(len(c.records), 3)
+        self.assertNotIn("unsafe raw", json.dumps(failure.failures))
+        backend.bad = False
+        c.predict_proba(X)
+        self.assertEqual(len(backend.calls), 5)
+
+    def test_validation_reason_is_specific_and_safe(self):
+        response = {"model": "jev-2026-10-01", "choice": "class_1",
+                    "probabilities": {"class_0": 0.33, "class_1": 0.55}}
+        c = self.classifier(FakeBackend(response=response)).fit(self.X, [0, 1])
+        with self.assertRaises(RowPredictionError) as raised:
+            c.predict_proba(self.X)
+        self.assertIn("sum to 0.88", raised.exception.failures[0]["message"])
+        self.assertIn("expected 1", raised.exception.failures[0]["message"])
+        error = ConnectionError("Bearer PRIVATE-KEY")
+        self.assertNotIn("PRIVATE-KEY", json.dumps(error_details(error)))
+
+    def test_rounded_probabilities_and_disagreeing_choice_are_usable_and_auditable(self):
+        response = {"model": "jev-2026-10-01", "choice": "class_0", "confidence": 0.81,
+                    "probabilities": {"class_0": 0.33, "class_1": 0.66},
+                    "usage": {"input_tokens": 11}, "request_id": "test-rounded"}
+        backend = FakeBackend(response=response)
+        c = self.classifier(backend).fit(self.X, [0, 1])
+        p = c.predict_proba(self.X)
+        np.testing.assert_allclose(p, [[1/3, 2/3]] * 2)
+        self.assertEqual(c.predict(self.X).tolist(), [1, 1])
+        self.assertEqual(c.records[0]["confidence"], 0.81)
+        self.assertEqual(c.records[0]["api_choice"], "class_0")
+        self.assertEqual(c.records[0]["evaluated_choice"], "class_1")
+        self.assertEqual(c.records[0]["raw_probabilities"], response["probabilities"])
+        self.assertEqual(len(c.records[0]["warnings"]), 2)
+        self.assertEqual(c.decision_details(2)["confidence"], [0.81, 0.81])
+        cached = next(Path(self.tmp.name).glob("*.json"))
+        self.assertEqual(json.loads(cached.read_text())["confidence"], 0.81)
+        self.assertEqual(json.loads(cached.read_text())["probabilities"], response["probabilities"])
+
+    def test_legacy_cache_has_no_invented_confidence(self):
+        c = self.classifier().fit(self.X, [0, 1])
+        c.predict_proba(self.X)
+        self.assertEqual(c.decision_details(2)["confidence"], [None, None])
+        self.assertTrue(all("confidence" in r for r in c.records))
+
+    def test_invalid_response_retains_answer_and_usage_for_diagnosis(self):
+        response = {"model": "jev-2026-10-01", "choice": "class_1", "confidence": 0.8,
+                    "probabilities": {"class_0": 0.2, "class_1": 0.2},
+                    "usage": {"input_tokens": 10}, "request_id": "rejected-response"}
+        c = self.classifier(FakeBackend(response=response)).fit(self.X, [0, 1])
+        with self.assertRaises(RowPredictionError) as raised:
+            c.predict_proba(self.X)
+        self.assertEqual(raised.exception.failures[0]["response"], response)
+        self.assertEqual(list(Path(self.tmp.name).glob("*.json")), [])
+
+    def test_payment_error_stops_further_rows(self):
+        class PaymentError(Exception):
+            status = 402
+        backend = FakeBackend(response=PaymentError())
+        c = self.classifier(backend).fit(self.X, [0, 1])
+        with self.assertRaises(PaymentError):
+            c.predict_proba(self.X)
+        self.assertEqual(len(backend.calls), 1)
+        self.assertIn("Payment Required", error_details(PaymentError())["message"])
+
+    def test_slow_request_does_not_hold_other_worker_idle(self):
+        import threading
+        third_started = threading.Event()
+        class Backend(FakeBackend):
+            def predict(self, request):
+                x = request['state']['features']['x']
+                if x == 0 and not third_started.wait(2):
+                    raise AssertionError('The free worker did not start row three')
+                if x == 2:
+                    third_started.set()
+                result = super().predict(request)
+                if x == 0:
+                    result['probabilities'] = {'class_0': 0.9, 'class_1': 0.1}
+                    result['choice'] = 'class_0'
+                return result
+        with tempfile.TemporaryDirectory() as directory:
+            X = pd.DataFrame({'x': [0, 1, 2, 3]})
+            c = JevClassifier(Backend(), cache_dir=directory, concurrency=2, batch_size=1).fit(X, [0, 1, 0, 1])
+            np.testing.assert_allclose(c.predict_proba(X), [[0.9, 0.1]] + [[0.1, 0.9]] * 3)

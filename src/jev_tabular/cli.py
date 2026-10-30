@@ -1,21 +1,36 @@
 """Explicit preflight, API check, task discovery and experiment entry points."""
 import argparse
 import json
+import math
 import os
 import sys
 
 from .config import load_config
+from .errors import PredictionValidationError, error_details
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Zero-shot Jev on TabArena classification tasks")
-    parser.add_argument("command", choices=["check-config", "check-api", "list-tasks", "run"])
+    parser.add_argument("command", choices=["check-config", "check-api", "list-tasks", "run", "benchmark-batches"])
     parser.add_argument("--config", default="configs/smoke.yaml")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--batch-size", type=int, help="Rows per HTTP request (default: YAML batch_size, 50)")
+    parser.add_argument("--output-dir", help="Run directory (overrides YAML)")
+    parser.add_argument("--resume", nargs="?", const="", action="append", metavar="RUN_DIR",
+                        help="Resume the output directory; optionally also reuse a previous run")
     args = parser.parse_args(argv)
+    if args.command != "run" and (args.resume is not None or args.output_dir or args.batch_size is not None):
+        parser.error("--resume, --output-dir and --batch-size apply to run only")
     backend = None
+    from .runs import RunError
     try:
         config = load_config(args.config)
+        if args.batch_size is not None:
+            if args.batch_size < 1:
+                raise RunError("--batch-size must be a positive integer")
+            config.batch_size = args.batch_size
+        if args.output_dir:
+            config.output_dir = args.output_dir
         if args.command == "check-config":
             print(json.dumps({"configuration": config.redacted(),
                               "credential_present": bool(os.environ.get("TYPESAFE_API_KEY"))}, indent=2))
@@ -23,35 +38,80 @@ def main(argv=None):
             from .api import SDKBackend
             backend = SDKBackend(config.api)
             print(json.dumps(backend.resolve(), indent=2))
+        elif args.command == "benchmark-batches":
+            from .api import SDKBackend
+            from .benchmark import benchmark_batches
+            from .tasks import discover
+            job = discover(config.selection)[0]
+            backend = SDKBackend(config.api)
+            root, report = benchmark_batches(config, job, backend)
+            print(json.dumps({"output": str(root), "status": report["status"],
+                              "selected_batch_size": report["selected_batch_size"],
+                              "median_seconds": report.get("median_seconds")}, indent=2))
+            return 0 if report["status"] == "complete" else 1
         else:
             from .tasks import discover
             jobs = discover(config.selection)
+            from pathlib import Path
+
+            from .runs import RunError, prepare_resume
+            resume_paths = [path for path in (args.resume or []) if path]
+            sources = list(resume_paths)
+            if args.resume is not None and Path(config.output_dir).exists():
+                sources.append(config.output_dir)
+            reused = prepare_resume(config, jobs, sources) if sources else {}
+            if (args.command == "run" and args.resume is None and Path(config.output_dir).exists()
+                    and any(Path(config.output_dir).rglob("metadata.json"))):
+                raise RunError("Output already contains a run; use --resume or --output-dir")
+            pending = [j for j in jobs if (str(j.task_id), j.dataset, j.split) not in reused]
             if args.command == "list-tasks" or args.dry_run:
                 print(json.dumps({"jobs": [j.public() for j in jobs],
-                                  "prediction_requests_upper_bound": sum(j.test_rows for j in jobs),
+                                  "output": config.output_dir, "model": config.api.model,
+                                  "completed_jobs_reused": len(reused), "pending_jobs": len(pending),
+                                  "batch_size": config.batch_size,
+                                  "prediction_rows_upper_bound": sum(j.test_rows for j in pending),
+                                  "prediction_requests_upper_bound": sum(math.ceil(j.test_rows / config.batch_size)
+                                                                          for j in pending),
                                   "model_resolution_requests": 1,
                                   "cache_discount": "unknown until requests are serialized"}, indent=2))
             else:
                 from .api import SDKBackend
                 from .runner import run
+                print(f"Output: {config.output_dir}; {len(pending)} pending, {len(reused)} reused",
+                      file=sys.stderr, flush=True)
                 backend = SDKBackend(config.api)
                 backend.resolve()
-                root, summary = run(config, jobs, backend)
+                root, summary = run(config, jobs, backend, resume=args.resume is not None,
+                                    resume_paths=resume_paths,
+                                    progress=lambda i, total, job, state: print(
+                                        f"[{i}/{total}] {job.dataset}/{job.split}: {state}",
+                                        file=sys.stderr, flush=True))
                 print(json.dumps({"output": str(root), "status": summary["status"],
                                   "completed": len(summary["completed"]),
-                                  "failed": len(summary["failed"])}, indent=2))
+                                  "failed": len(summary["failed"]),
+                                  "incomplete": len(summary["incomplete"])}, indent=2))
                 return 0 if summary["status"] == "complete" else 1
         return 0
+    except RunError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         print("Interrupted; successful rows remain cached and unfinished jobs will be retried.", file=sys.stderr)
         return 130
+    except PredictionValidationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except (ValueError, TypeError, OSError) as exc:
-        # Config exceptions contain schema messages, never credentials.
+        # SDK connection exceptions also inherit OSError. Classify them correctly.
+        if type(exc).__module__.startswith("typesafe_sdk"):
+            details = error_details(exc)
+            print(f"{details['error_type']}: {details['message']}", file=sys.stderr)
+            return 1
         print(f"Configuration or local I/O error: {type(exc).__name__}", file=sys.stderr)
         return 2
-    except Exception as exc:
-        print(f"Command failed: {type(exc).__name__} (HTTP status {getattr(exc, 'status', None)}). "
-              "Install the requested extras and check configuration/credentials.", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary redacts SDK errors.
+        details = error_details(exc)
+        print(f"{details['error_type']}: {details['message']}", file=sys.stderr)
         return 1
     finally:
         if backend is not None:

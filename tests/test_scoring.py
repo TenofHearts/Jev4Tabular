@@ -1,10 +1,13 @@
 """Guard the AutoGluon boundary where transform_proba renames without reordering."""
 import sys
-from types import ModuleType, SimpleNamespace as NS
 import unittest
+from types import ModuleType
+from types import SimpleNamespace as NS
 from unittest.mock import patch
+
 import numpy as np
 import pandas as pd
+
 from jev_tabular.runner import score_predictions
 
 

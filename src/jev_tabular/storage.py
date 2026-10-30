@@ -2,8 +2,8 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 
 def canonical(value):
@@ -15,12 +15,16 @@ def digest(value):
 
 
 def atomic_json(path, value):
+    atomic_text(path, canonical(value))
+
+
+def atomic_text(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".pending-")
     try:
         with os.fdopen(fd, "w") as stream:
-            stream.write(canonical(value))
+            stream.write(value)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

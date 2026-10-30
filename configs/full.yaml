@@ -3,7 +3,8 @@ api:
   model: jev-latest
   timeout: 60
   retries: 3
-concurrency: 2
+concurrency: 24
+batch_size: 50
 selection:
   datasets: []
   splits: []                  # All official splits

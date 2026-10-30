@@ -1,20 +1,21 @@
 """Offline fixtures simulate the framework boundary; installed-framework tests are separate."""
 import importlib
 import json
-from pathlib import Path
 import sys
 import tempfile
-from types import ModuleType, SimpleNamespace as NS
 import unittest
+from pathlib import Path
+from types import ModuleType
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import pandas as pd
+from test_classifier import FakeBackend
+from test_config_tasks import fixture_collection
 
 from jev_tabular.config import Config, Selection
 from jev_tabular.runner import run
 from jev_tabular.tasks import discover
-from test_classifier import FakeBackend
-from test_config_tasks import fixture_collection
 
 
 class RawSystemFixture:
@@ -61,12 +62,12 @@ class AdapterRunnerTests(unittest.TestCase):
         sys.modules.pop("jev_tabular.adapter", None)
         self.adapter = importlib.import_module("jev_tabular.adapter").JevSystemModel
         self.addCleanup(lambda: sys.modules.pop("jev_tabular.adapter", None))
-        self.config = Config(cache_dir=self.tmp.name + "/cache", output_dir=self.tmp.name + "/outputs")
+        self.config = Config(cache_dir=self.tmp.name + "/cache", output_dir=self.tmp.name + "/outputs", batch_size=1)
 
     def model(self, problem="binary", backend=None):
         return self.adapter(backend=backend or FakeBackend(), problem_type=problem,
                             eval_metric="log_loss", validation_metadata=NS(target_name="meaningful_target"),
-                            classifier_options={"cache_dir": self.config.cache_dir, "concurrency": 1})
+                            classifier_options={"cache_dir": self.config.cache_dir, "concurrency": 1, "batch_size": 1})
 
     def test_binary_and_multiclass_preserve_labels_and_index(self):
         for problem in ("binary", "multiclass"):
@@ -88,21 +89,21 @@ class AdapterRunnerTests(unittest.TestCase):
             if job.dataset == "b":
                 raise ValueError("a task failed")
             return fixture_task()
-        kwargs = dict(task_loader=loader, model_factory=self.adapter,
-                      scorer=lambda *args: {"metric": "log_loss", "score": 0.5})
+        kwargs = {"task_loader": loader, "model_factory": self.adapter,
+                      "scorer": lambda *args: {"metric": "log_loss", "score": 0.5}}
         backend = FakeBackend()
         root, result = run(self.config, jobs, backend, **kwargs)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(len(result["completed"]), 2)
         self.assertEqual(len(result["failed"]), 2)
-        self.assertEqual(len(list(root.glob("*/result.json"))), 2)
+        self.assertEqual(len(list(root.glob("jobs/*/*/result.json"))), 2)
         calls = len(backend.calls)
-        resumed_root, resumed = run(self.config, jobs, backend, **kwargs)
+        resumed_root, resumed = run(self.config, jobs, backend, resume=True, **kwargs)
         self.assertEqual(root, resumed_root)
         self.assertEqual(len(backend.calls), calls)
         self.assertEqual(len(resumed["completed"]), 2)
         self.assertEqual(len(resumed["failed"]), 2)
-        self.assertTrue(list(root.glob("*/predictions.json")))
+        self.assertTrue(list(root.glob("jobs/*/*/predictions.json")))
         self.assertNotIn("a task failed", (root / "summary.json").read_text())
 
     def test_interruption_persists_status_and_successful_rows(self):
@@ -111,14 +112,150 @@ class AdapterRunnerTests(unittest.TestCase):
         backend.fail_after = 1
         # Use concurrency one to deterministically interrupt after the first cached row.
         self.config.concurrency = 1
-        kwargs = dict(task_loader=lambda _: fixture_task(), model_factory=self.adapter,
-                      scorer=lambda *args: {"score": 0.5})
+        kwargs = {"task_loader": lambda _: fixture_task(), "model_factory": self.adapter,
+                      "scorer": lambda *args: {"score": 0.5}}
         with self.assertRaises(KeyboardInterrupt):
             run(self.config, jobs, backend, **kwargs)
-        summaries = list(Path(self.config.output_dir).glob("*/summary.json"))
+        summaries = list(Path(self.config.output_dir).glob("summary.json"))
         self.assertEqual(json.loads(summaries[0].read_text())["status"], "interrupted")
-        self.assertEqual(list(Path(self.config.output_dir).glob("*/*/result.json")), [])
+        self.assertEqual(list(Path(self.config.output_dir).glob("jobs/*/*/result.json")), [])
         backend.fail_after = None
-        _, summary = run(self.config, jobs, backend, **kwargs)
+        _, summary = run(self.config, jobs, backend, resume=True, **kwargs)
         self.assertEqual(summary["status"], "complete")
         self.assertEqual(len(backend.calls), 3)  # first success, interrupt, remaining row
+
+    def test_native_resume_reuses_previous_run_and_keeps_readable_outputs(self):
+        from jev_tabular.runs import RunError
+        jobs = discover(Selection(), fixture_collection())
+        backend = FakeBackend()
+        kwargs = {"task_loader": lambda _: fixture_task(), "model_factory": self.adapter,
+                      "scorer": lambda *args: {"metric": "log_loss", "score": 0.5, "error": 0.5}}
+        smoke_root, _ = run(self.config, jobs[:1], backend, **kwargs)
+        self.assertTrue((smoke_root / "jobs/a/r0f0/result.json").is_file())
+        with self.assertRaises(RunError):
+            run(self.config, jobs[:1], backend, **kwargs)
+        self.config.output_dir = self.tmp.name + "/full"
+        full_root, summary = run(self.config, jobs, backend, resume=True,
+                                 resume_paths=[smoke_root], **kwargs)
+        self.assertEqual(len(summary["completed"]), 4)
+        self.assertEqual(len(summary["reused"]), 1)
+        self.assertEqual(len(list(full_root.glob("jobs/*/*/result.json"))), 3)
+        self.assertEqual(len((full_root / "results.csv").read_text().splitlines()), 5)
+        calls = len(backend.calls)
+        _, summary = run(self.config, jobs, backend, resume=True, **kwargs)
+        self.assertEqual(len(backend.calls), calls)
+        self.assertEqual(len(summary["reused"]), 4)
+        self.config.instructions = {"a": "changed semantics"}
+        with self.assertRaises(RunError):
+            run(self.config, jobs, backend, resume=True, **kwargs)
+
+    def test_legacy_hashed_smoke_is_reused(self):
+        from jev_tabular.runs import prepare_resume
+        jobs = discover(Selection(max_datasets=1, splits=["r0f0"]), fixture_collection())
+        root, _ = run(self.config, jobs, FakeBackend(), task_loader=lambda _: fixture_task(),
+                      model_factory=self.adapter, scorer=lambda *args: {"score": 0.5})
+        # The reader also supports the original hash/hash layout.
+        old = Path(self.tmp.name) / "legacy" / "old-run-hash"
+        old.mkdir(parents=True)
+        import shutil
+        shutil.copy(root / "metadata.json", old / "metadata.json")
+        shutil.copytree(root / "jobs/a/r0f0", old / "old-job-hash")
+        records = prepare_resume(self.config, jobs, [old.parent])
+        self.assertEqual(len(records), 1)
+
+    def test_cli_resume_dryrun_excludes_completed_job_without_api(self):
+        import contextlib
+        import copy
+        import io
+
+        from jev_tabular.cli import main
+        jobs = discover(Selection(), fixture_collection())
+        smoke, _ = run(self.config, jobs[:1], FakeBackend(), task_loader=lambda _: fixture_task(),
+                       model_factory=self.adapter, scorer=lambda *args: {"score": 0.5})
+        config = copy.deepcopy(self.config)
+        config.output_dir = self.tmp.name + "/full"
+        with patch("jev_tabular.cli.load_config", return_value=config), \
+             patch("jev_tabular.tasks.discover", return_value=jobs), \
+             patch("jev_tabular.api.SDKBackend") as sdk, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["run", "--resume", str(smoke), "--dry-run"]), 0)
+            sdk.assert_not_called()
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan["completed_jobs_reused"], 1)
+        self.assertEqual(plan["pending_jobs"], 3)
+        self.assertEqual(plan["model"], "jev-2026-10-01")
+
+    def test_partial_job_preserves_predictions_and_resume_fills_only_missing_row(self):
+        class FlakyBackend(FakeBackend):
+            broken = True
+            def predict(self, request):
+                if self.broken and request["state"]["features"]["signal"] == 1:
+                    self.calls.append(request)
+                    raise TimeoutError("raw SDK body must not be saved")
+                result = super().predict(request)
+                result["confidence"] = 0.72
+                return result
+        backend = FlakyBackend()
+        jobs = discover(Selection(max_datasets=1, splits=["r0f0"]), fixture_collection())
+        calls = []
+        def scorer(*args):
+            calls.append(True)
+            return {"score": 0.5}
+        kwargs = {"task_loader": lambda _: fixture_task(), "model_factory": self.adapter, "scorer": scorer}
+        root, summary = run(self.config, jobs, backend, **kwargs)
+        directory = root / "jobs/a/r0f0"
+        self.assertEqual(summary["status"], "incomplete")
+        self.assertEqual(len(summary["failed"]), 0)
+        self.assertEqual(summary["incomplete"][0]["successful_rows"], 1)
+        self.assertEqual(summary["incomplete"][0]["failed_rows"], 1)
+        self.assertEqual(calls, [])
+        self.assertFalse((directory / "result.json").exists())
+        partial = json.loads((directory / "predictions.json").read_text())
+        self.assertEqual(partial["probabilities"], [None, [0.1, 0.9]])
+        self.assertEqual(partial["index"], [9, 4])
+        self.assertEqual(partial["confidence"], [None, 0.72])
+        detail = json.loads((directory / "row_failures.json").read_text())[0]
+        self.assertEqual(detail["row_index"], 9)
+        self.assertEqual(detail["error_type"], "TimeoutError")
+        backend.broken = False
+        _, summary = run(self.config, jobs, backend, resume=True, **kwargs)
+        self.assertEqual(summary["status"], "complete")
+        self.assertEqual(len(backend.calls), 3)
+        self.assertEqual(calls, [True])
+        self.assertEqual(json.loads((directory / "row_failures.json").read_text()), [])
+        final = json.loads((directory / "predictions.json").read_text())
+        self.assertEqual(final["confidence"], [0.72, 0.72])
+        self.assertEqual(final["api_choice"], ["class_1", "class_1"])
+
+    def test_account_error_stops_following_jobs(self):
+        class PaymentError(Exception):
+            status = 402
+        jobs = discover(Selection(), fixture_collection())
+        backend = FakeBackend(response=PaymentError())
+        _, summary = run(self.config, jobs, backend, task_loader=lambda _: fixture_task(),
+                         model_factory=self.adapter)
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(len(summary["failed"]), 1)
+        self.assertEqual(summary["stop_reason"]["http_status"], 402)
+        self.assertLessEqual(len(backend.calls), self.config.concurrency)
+
+    def test_runner_batch_counts_tokens_and_saved_confidence(self):
+        from test_batching import BatchBackend
+        X = pd.DataFrame({"x": range(103)})
+        y = pd.Series([x % 2 for x in range(103)])
+        task = NS(problem_type="binary", eval_metric="log_loss",
+                  get_train_test_split=lambda **kw: (X, y, X, y),
+                  get_validation_metadata=lambda: NS(target_name="meaningful_target"))
+        self.config.batch_size = 50
+        jobs = discover(Selection(max_datasets=1, splits=["r0f0"]), fixture_collection())
+        root, summary = run(self.config, jobs, BatchBackend(), task_loader=lambda _: task,
+                            model_factory=self.adapter,
+                            scorer=lambda *args: {"metric": "log_loss", "score": 0.5, "error": 0.5})
+        directory = root / "jobs/a/r0f0"
+        self.assertEqual(summary["status"], "complete")
+        result = json.loads((directory / "result.json").read_text())
+        self.assertEqual(result["prediction_requests"], 3)
+        self.assertEqual(result["prediction_rows"], 103)
+        self.assertEqual(result["tokens"]["input_tokens"], 300)
+        self.assertEqual(len(json.loads((directory / "batches.json").read_text())), 3)
+        self.assertEqual(json.loads((directory / "predictions.json").read_text())["confidence"], [0.75] * 103)

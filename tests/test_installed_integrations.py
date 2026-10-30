@@ -2,12 +2,11 @@
 import importlib.util
 import json
 import tempfile
-from types import SimpleNamespace as NS
 import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import pandas as pd
-
 from test_classifier import FakeBackend
 
 
@@ -22,7 +21,8 @@ def installed(name):
 class InstalledSDKTests(unittest.TestCase):
     def invoke(self, statuses):
         import httpx2
-        from typesafe_sdk import TypeSafeClient, RetryPolicy
+        from typesafe_sdk import RetryPolicy, TypeSafeClient
+
         from jev_tabular.api import SDKBackend
         from jev_tabular.config import APIConfig
         self.calls = []
@@ -31,7 +31,7 @@ class InstalledSDKTests(unittest.TestCase):
             status = statuses[min(len(self.calls) - 1, len(statuses) - 1)]
             if status != 200:
                 return httpx2.Response(status, json={"detail": "mock failure"})
-            return httpx2.Response(200, json={
+            return httpx2.Response(200, headers={"x-typesafe-request-id": "offline-test"}, json={
                 "model": "jev-2026-10-01", "usage": {"input_tokens": 2, "output_tokens": 1},
                 "answers": {"target": {"type": "choice", "choice": "class_1", "confidence": 0.9,
                                        "probabilities": {"class_0": 0.1, "class_1": 0.9}}},
@@ -56,12 +56,42 @@ class InstalledSDKTests(unittest.TestCase):
             self.invoke([401])
         self.assertEqual(len(self.calls), 1)
 
+    def test_real_sdk_batched_questions_preserve_confidence(self):
+        import httpx2
+        from typesafe_sdk import TypeSafeClient
+
+        from jev_tabular.api import SDKBackend
+        from jev_tabular.config import APIConfig
+        sent = []
+        def handler(request):
+            data = json.loads(request.content)
+            sent.append(data)
+            return httpx2.Response(200, headers={"x-typesafe-request-id": "batch-test"}, json={
+                "model": "jev-1.14.0", "usage": {"input_tokens": 10, "output_tokens": 2},
+                "answers": {name: {"type": "choice", "choice": "class_1", "confidence": 0.81,
+                                   "probabilities": {"class_0": 0.1, "class_1": 0.9}}
+                            for name in data["questions"]}})
+        client = TypeSafeClient(api_key="offline-key", transport=httpx2.MockTransport(handler), compression=False)
+        with patch("typesafe_sdk.TypeSafeClient", return_value=client):
+            backend = SDKBackend(APIConfig())
+        self.addCleanup(backend.close)
+        requests = [{"state": {"target_name": "outcome", "features": {"x": i}},
+                     "question": {"instructions": "Predict outcome", "criteria": {"class_0": "no", "class_1": "yes"}}}
+                    for i in range(50)]
+        response = backend.predict_batch(requests)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(sent[0]["questions"]), 50)
+        self.assertEqual(sent[0]["state"], {"target_name": "outcome"})
+        self.assertEqual(sent[0]["questions"]["row_49"]["instructions"]["features"], {"x": 49})
+        self.assertEqual([a["confidence"] for a in response["answers"]], [0.81] * 50)
+
 
 @unittest.skipUnless(installed("tabarena") and installed("autogluon"), "Install tabarena extra to test real framework")
 class InstalledTabArenaTests(unittest.TestCase):
     def test_real_external_system_and_official_metrics(self):
         from autogluon.core.metrics import get_metric
         from tabarena.benchmark.task.metadata import ValidationMetadata
+
         from jev_tabular.adapter import JevSystemModel
         from jev_tabular.runner import score_predictions
         with tempfile.TemporaryDirectory() as directory:
@@ -74,7 +104,7 @@ class InstalledTabArenaTests(unittest.TestCase):
                 model = JevSystemModel(
                     backend=FakeBackend(), problem_type=problem, eval_metric=get_metric(metric, problem_type=problem),
                     validation_metadata=ValidationMetadata(target_name="original_target"),
-                    classifier_options={"cache_dir": directory, "concurrency": 1},
+                    classifier_options={"cache_dir": directory, "concurrency": 1, "batch_size": 1},
                 )
                 model.fit(X, y)
                 probabilities = model.predict_proba(X)

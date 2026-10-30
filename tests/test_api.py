@@ -1,7 +1,7 @@
 """SDK boundary tests: injected clients, real request shape, SDK retry delegation."""
 import sys
-from types import SimpleNamespace as NS
 import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
 from jev_tabular.api import SDKBackend
@@ -22,7 +22,7 @@ class APITests(unittest.TestCase):
                         "question": {"instructions": "Predict the label", "criteria": {"class_0": None, "class_1": None}}}
 
     def response(self, model="jev-2026-10-01"):
-        return NS(model=model, choices={"target": NS(choice="class_1", probabilities={"class_0": 0.1, "class_1": 0.9})},
+        return NS(model=model, choices={"target": NS(choice="class_1", confidence=0.82, probabilities={"class_0": 0.1, "class_1": 0.9})},
                   usage=NS(model_dump=lambda: {"input_tokens": 3, "output_tokens": 1}), request_id="id")
 
     def test_sdk_retry_and_timeout_configuration(self):
@@ -33,6 +33,7 @@ class APITests(unittest.TestCase):
         self.assertEqual(kwargs["base_url"], "https://api.typesafe.ai")
         result = backend.predict(self.request)
         self.assertEqual(result["probabilities"]["class_1"], 0.9)
+        self.assertEqual(result["confidence"], 0.82)
         self.assertEqual(self.client.system_one.call_count, 1)
         self.assertEqual(set(self.client.system_one.call_args.kwargs["questions"]), {"target"})
         backend.close()
@@ -68,3 +69,21 @@ class APITests(unittest.TestCase):
             with self.assertRaises(type(failure)):
                 backend.predict(self.request)
             self.assertEqual(self.client.system_one.call_count, before + 1)
+
+    def test_batch_scopes_features_to_each_question_and_preserves_answer_order(self):
+        backend = SDKBackend(APIConfig())
+        answer0 = NS(choice="class_0", confidence=0.72, probabilities={"class_0": 0.8, "class_1": 0.2})
+        answer1 = NS(choice="class_1", confidence=0.91, probabilities={"class_0": 0.1, "class_1": 0.9})
+        self.client.system_one.return_value = NS(
+            model="jev-2026-10-01", choices={"row_1": answer1, "row_0": answer0},
+            usage=NS(model_dump=lambda: {"input_tokens": 12, "output_tokens": 4}), request_id="batch-id")
+        rows = [{"state": {"features": {"x": i}, "target_name": "outcome"},
+                 "question": self.request["question"]} for i in (11, 22)]
+        response = backend.predict_batch(rows)
+        sent = self.client.system_one.call_args.kwargs
+        self.assertEqual(sent["state"], {"target_name": "outcome"})
+        self.assertEqual(sent["questions"]["row_0"].instructions["features"], {"x": 11})
+        self.assertEqual(sent["questions"]["row_1"].instructions["features"], {"x": 22})
+        self.assertEqual([a["confidence"] for a in response["answers"]], [0.72, 0.91])
+        self.assertEqual(response["usage"]["input_tokens"], 12)
+        self.assertEqual(response["request_id"], "batch-id")

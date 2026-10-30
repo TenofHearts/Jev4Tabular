@@ -3,7 +3,7 @@
 Evaluate TypeSafe Jev as a direct zero-shot classifier on TabArena v0.1 binary and
 multiclass datasets. `fit` records original feature names and the class vocabulary;
 it does not learn parameters, retain training rows, or send labeled examples.
-Each test row produces one `Choice` question. Regression and multilabel tasks are
+Each test row produces one `Choice` question; up to 50 questions share an HTTP request. Regression and multilabel tasks are
 outside this project.
 
 The integration follows the official [TypeSafe Python SDK](https://docs.typesafe.ai/sdk/python)
@@ -31,12 +31,8 @@ TabArena dependencies are isolated in the `tabarena` extra. `uv sync --no-dev`
 installs the independent classifier and configuration/API commands. TabArena's
 extra brings a larger AutoGluon dependency tree even though no baseline is fitted.
 
-**Lock status:** this workspace has no generated `uv.lock`. Shell networking was
-unavailable during implementation, and the local cache does not contain the SDK
-or TabArena. Generate and commit the lock with `uv lock` on a network-enabled
-machine, then use `uv sync --locked --extra tabarena --group dev`. Full dependency
-resolution and real-library integration remain to be verified there; direct pins
-are not a substitute for a transitive lock.
+A generated `uv.lock` now records the resolved dependencies. Use
+`uv sync --locked --extra tabarena --group dev` for subsequent installations.
 
 ## Credentials and explicit API checks
 
@@ -87,7 +83,15 @@ approximate, so actual call counts may differ. Retries add HTTP attempts.
 YAML paths are relative to the current working directory. Edit the endpoint,
 model, per-HTTP-operation timeout in seconds, SDK retry count, concurrency,
 dataset names, split IDs (`r{repeat}f{fold}`), cache directory, and output directory.
-Concurrency defaults to two, bounded across row requests; tasks run sequentially.
+`batch_size` is set to 50 in both configs and the estimator default. Each HTTP
+request contains up to 50 row-specific Choice questions; only uncached rows are
+sent, and the final batch may be smaller. Row features live inside each question's
+structured instructions, while shared state contains the target name.
+`--batch-size 50` overrides YAML; `--batch-size 1` restores single-row requests.
+
+Concurrency remains 24 **HTTP requests**, so up to 1,200 row decisions can be in
+flight. There is no explicit requests-per-second limiter. Free workers take
+another batch immediately. Tasks run sequentially.
 The SDK owns retry policy, including which transient HTTP statuses to retry and
 its total retry budget. Authentication failures are not retried by this project.
 
@@ -109,37 +113,137 @@ make zero-shot predictions meaningless. Each request includes the real feature
 names, JSON `null` for missing cells, the target name, and the original class
 values/descriptions. It excludes the row's target. Option names `class_0`,
 `class_1`, … reversibly map to `classes_` in order. Probabilities must cover exactly
-the declared classes, be finite and bounded, sum to one within `1e-5`, and agree
-with the selected choice; invalid responses are rejected and not cached.
+the declared classes and be finite and bounded. Two-decimal outputs may deviate
+from a sum of one by at most `0.005 * class_count`, capped at `0.05`; accepted
+vectors are normalized. Other outputs retain the `1e-5` sum tolerance. Larger
+errors, missing classes, and unknown choices remain invalid.
+
+Evaluated predictions use probability argmax. If the API-selected choice differs,
+it is retained with a warning instead of failing the row. `confidence` always
+means the API's confidence in its own choice, not the maximum evaluated
+probability. Both choices are recorded separately.
+
+## Compare row batching
+
+```sh
+uv run jev-tabular benchmark-batches --config configs/smoke.yaml
+```
+
+This compares 10 and 50 row-specific Choice questions per request on the first
+selected split's entire test partition. Features live in each question's structured
+instructions; shared state contains only the target name. Three trials of each
+size run in alternating order at the configured HTTP concurrency, with prediction
+caching bypassed. All answers, confidence, usage, timings and metrics are saved
+under `output_dir/batch-benchmark/<dataset>/<split>/`. The report selects the
+lower median wall time only if every trial returns valid predictions for every
+row. A failed preflight records its error and selects no winner. Existing smoke
+and full-suite results are preserved.
 
 ## Outputs and recovery
 
-Runs are grouped under `output_dir/<experiment-fingerprint>/`. The fingerprint
-covers configuration, selected jobs, model identity, upstream revision, and
-installed package versions. Each job directory contains:
+`--output-dir` overrides the YAML output directory. Runs write directly into that
+directory, with readable dataset and split paths:
 
-- `predictions.json`: original class order, original test indices, predicted labels,
-  and probability matrix in that order.
-- `requests.json`: successful request/cache timings, model, request IDs, token usage,
-  and cache-hit flags. Token totals in `result.json` count new calls only.
-- `result.json`: official task score and error, elapsed times, cache counts, and
-  usage totals; written atomically only after all predictions and metrics succeed.
-- `status.json`: running, completed, failed, or interrupted state and structured
-  error information. Error bodies and exception strings are excluded.
+```text
+outputs/full/
+  metadata.json
+  summary.json
+  results.csv
+  jobs/<dataset>/<split>/
+    predictions.json
+    requests.json
+    batches.json
+    result.json
+    status.json
+    row_failures.json
+```
 
-`metadata.json` records redacted configuration and package versions;
-`summary.json` lists every completed, failed, or interrupted job. Failed tasks
-produce a nonzero CLI exit code; partial runs are never marked complete. No
-aggregate leaderboard is computed from incomplete results. Resolution usage is
-recorded separately in the run summary.
+`results.csv` is updated after every completed or reused job and includes official
+scores, errors, timings, request counts, and paths to detailed results.
+`summary.json` records completed, reused, failed, and interrupted jobs. Task
+progress is printed to stderr. A result is marked complete only after predictions
+and metrics are safely written. Failed runs exit nonzero.
 
-Rerun the same command to resume. Completed jobs are skipped; unfinished jobs reuse
-successful per-row cache entries. Each successful response is atomically cached
-immediately, so interruption loses at most in-flight responses. A request whose
-response never reached disk may be billed again. Request content, schema, class
-order, instructions, descriptions, endpoint, or model changes isolate the cache.
-The resolution probe is repeated on every invocation to detect alias movement.
-Do not run two processes concurrently against the same output directory.
+Resume the current output directory with an explicit flag:
+
+```sh
+uv run jev-tabular run --config configs/full.yaml --resume
+```
+
+To expand from the completed smoke test into the full suite, reuse its completed
+jobs while writing the full run into `outputs/full`:
+
+```sh
+uv run jev-tabular run --config configs/full.yaml --resume outputs/smoke --dry-run
+uv run jev-tabular run --config configs/full.yaml --resume outputs/smoke
+```
+
+This skips the exact completed dataset/split, not its other splits. `--resume`
+can be repeated for multiple source directories. The original hashed output layout
+is readable, so existing smoke results need no migration. Reused predictions stay
+in their original directory; `results.csv` links to them. The full run remembers
+its sources, so subsequent invocations need only `--resume`.
+
+Resume pins the recorded concrete Jev model and verifies endpoint, protocol,
+task identity, instructions, and class descriptions before reusing results.
+Incompatible results are rejected. Starting without `--resume` refuses to
+overwrite a directory containing run metadata; choose a new `--output-dir`
+for a separate experiment. No new predictions are made by dry-run.
+
+`result.json` counts actual batch calls in `prediction_requests` and separately
+reports `prediction_rows`, `cache_hits`, and `batch_size`. `batches.json` retains
+one entry per HTTP call, with row positions, elapsed time, raw answers and usage.
+Token totals count each batch once, even if some answers are invalid. Row records
+refer to their batch request ID and mark usage as batch-scoped. Dry-run estimates
+HTTP batches separately from prediction rows; cache savings are not included.
+
+Batch-mode caches use the actual question-scoped row layout, independently of
+batch size. This keeps cached rows reusable when changing 50 to another batch
+size. The earlier single-row layout has separate cache keys. Existing completed
+jobs remain reusable through `--resume`; old artifacts are preserved and only
+unfinished work uses the new batching setting.
+
+`predictions.json` includes row-aligned `confidence`, `api_choice`, and
+`evaluated_choice` arrays. `requests.json` also retains raw probabilities and
+normalization/choice-mismatch warnings; cached responses preserve the original
+probabilities and API confidence. Legacy cache entries have `null` confidence;
+no extra requests are made to backfill missing historical data.
+
+A row error does not stop the remaining test rows. Incomplete splits save the full
+row order in `predictions.json`, with `null` predictions/probabilities for failed
+rows. `row_failures.json` identifies each failed row by zero-based position and
+original index, with a specific validation reason or sanitized API error,
+underlying exception type, and request ID when available. Rejected answers also
+retain their model, confidence, choice, probability vector, and token usage. For example, probability
+validation reports the actual sum and expected tolerance. `status.json` and the
+run summary show successful and failed row counts. Metrics are computed only
+when every row succeeds; incomplete splits have no completion marker and exit
+nonzero. On resume, cached successful rows are reused and missing rows are retried.
+Account-wide HTTP 401/402/403 errors stop the run instead of failing every row.
+HTTP 402 indicates Payment Required; check the provider account's billing, credit
+or quota. Connection retry settings are unchanged. Existing processes must be
+restarted to load this behavior.
+
+Unfinished jobs reuse successful per-row cache entries. Responses are cached
+atomically, so interruption loses at most in-flight responses. The resolution
+probe is repeated on each live invocation. Cache keys include request content
+and model identity. Token totals count new calls only; resolution usage is
+recorded separately. Do not run two processes against the same output directory.
+
+## Start fresh with confidence
+
+Stop any running experiment first. From the repository root, remove the generated
+runs and prediction cache, then start the full configuration without `--resume`:
+
+```sh
+rm -rf outputs cache/predictions
+uv run jev-tabular run --config configs/full.yaml
+```
+
+This deletes previous results and cached predictions. Clearing only `outputs`
+is insufficient: older cached responses may lack API confidence and would still
+be reused. The credential file `.env` and installed dependencies are preserved.
+Load `.env` into your shell as shown above before starting the command.
 
 ## Offline verification
 
@@ -160,5 +264,5 @@ scorers for binary/multiclass fixtures. Missing optional libraries skip those
 checks explicitly.
 
 Implementation verification in this workspace used Python 3.12.8, pandas 2.2.3,
-numpy 2.2.1 and a locally cached PyYAML 6.0.3. Real-library tests and transitive
-locking require the installation step above. No paid experiments have been run.
+numpy 2.2.1 and a locally cached PyYAML 6.0.3. All offline checks, including the installed SDK and TabArena integrations,
+pass. The completed live smoke result remains under `outputs/smoke`.

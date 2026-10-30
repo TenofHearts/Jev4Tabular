@@ -1,5 +1,7 @@
 """Useful persisted diagnostics without copying SDK request bodies or credentials."""
+import json
 import math
+import os
 import re
 
 
@@ -39,6 +41,25 @@ def blocks_run(error):
     return getattr(error, 'status', None) in {401, 402, 403}
 
 
+def context_limit_error(error):
+    """Split only the documented context error, never arbitrary HTTP 400s."""
+    if getattr(error, 'status', None) != 400:
+        return False
+    body = getattr(error, 'body', None)
+    if body is None:
+        return False
+    return 'max_tokens_exceeded' in json.dumps(json_safe(body), ensure_ascii=False).lower()
+
+
+def server_error_details(body):
+    text = json.dumps(json_safe(body), ensure_ascii=False)
+    secret = os.environ.get('TYPESAFE_API_KEY', '').strip()
+    if secret:
+        text = text.replace(secret, '[REDACTED]')
+    text = re.sub(r'Bearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer [REDACTED]', text, flags=re.IGNORECASE)
+    return json.loads(text) if len(text) <= 8192 else text[:8192] + ' [truncated]'
+
+
 def error_details(error):
     kind = type(error).__name__
     status = getattr(error, 'status', None)
@@ -71,6 +92,9 @@ def error_details(error):
     response = getattr(error, 'response', None)
     if isinstance(response, dict):
         result['response'] = response_details(response)
+    body = getattr(error, 'body', None)
+    if body is not None:
+        result['server_error'] = server_error_details(body)
     if cause is not None:
         result['cause_type'] = type(cause).__name__
     traceback = error.__traceback__

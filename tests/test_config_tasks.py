@@ -34,7 +34,9 @@ class ConfigTaskTests(unittest.TestCase):
                        {"retries": -1}, {"model": ""}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 APIConfig(**kwargs)
-        for kwargs in ({"batch_size": 0}, {"batch_size": True}, {"concurrency": 0}, {"instructions": []}, {"label_descriptions": {"x": "bad"}}):
+        for kwargs in ({"batch_size": 51}, {"max_input_tokens": 64001}, {"max_question_tokens": 32001},
+                       {"max_input_tokens": True}, {"max_input_tokens": 100, "max_question_tokens": 101},
+                       {"batch_size": 0}, {"batch_size": True}, {"concurrency": 0}, {"instructions": []}, {"label_descriptions": {"x": "bad"}}):
             with self.assertRaises(ValueError):
                 Config(**kwargs)
         with self.assertRaises(ValueError):

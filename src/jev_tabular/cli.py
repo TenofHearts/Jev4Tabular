@@ -26,8 +26,8 @@ def main(argv=None):
     try:
         config = load_config(args.config)
         if args.batch_size is not None:
-            if args.batch_size < 1:
-                raise RunError("--batch-size must be a positive integer")
+            if not 1 <= args.batch_size <= 50:
+                raise RunError("--batch-size must be between 1 and 50")
             config.batch_size = args.batch_size
         if args.output_dir:
             config.output_dir = args.output_dir
@@ -69,8 +69,11 @@ def main(argv=None):
                                   "output": config.output_dir, "model": config.api.model,
                                   "completed_jobs_reused": len(reused), "pending_jobs": len(pending),
                                   "batch_size": config.batch_size,
+                                  "max_input_tokens": config.max_input_tokens,
+                                  "max_question_tokens": config.max_question_tokens,
+                                  "estimate_note": "Token-sized batches may require more calls; excludes retries and context-error splits",
                                   "prediction_rows_upper_bound": sum(j.test_rows for j in pending),
-                                  "prediction_requests_upper_bound": sum(math.ceil(j.test_rows / config.batch_size)
+                                  "prediction_requests_at_batch_cap": sum(math.ceil(j.test_rows / config.batch_size)
                                                                           for j in pending),
                                   "model_resolution_requests": 1,
                                   "cache_discount": "unknown until requests are serialized"}, indent=2))

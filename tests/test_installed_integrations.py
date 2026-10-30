@@ -116,6 +116,20 @@ class InstalledTabArenaTests(unittest.TestCase):
                 self.assertGreaterEqual(result["error"], 0)
                 model.cleanup()
 
+    def test_boolean_labels_keep_both_probability_columns(self):
+        import numpy as np
+
+        from jev_tabular.runner import score_predictions
+        task = NS(problem_type="binary", eval_metric="roc_auc")
+        for order in ([False, True], [True, False]):
+            with self.subTest(order=order):
+                p = pd.DataFrame({False: [0.8, 0.1], True: [0.2, 0.9]}).reindex(columns=order)
+                result = score_predictions(task, pd.Series([False, True]), p)
+                self.assertAlmostEqual(result["score"], 1)
+                self.assertAlmostEqual(result["error"], 0)
+                p.columns = pd.Index(np.array(order, dtype=np.bool_))
+                self.assertAlmostEqual(score_predictions(task, pd.Series([False, True]), p)["score"], 1)
+
     def test_official_metadata_is_discovered_without_downloads(self):
         from jev_tabular.config import Selection
         from jev_tabular.tasks import discover

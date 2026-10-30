@@ -3,7 +3,14 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import islice
 
-from .errors import PredictionValidationError, blocks_run, error_details, json_safe
+from .errors import (
+    PredictionValidationError,
+    blocks_run,
+    context_limit_error,
+    error_details,
+    json_safe,
+)
+from .token_limits import estimated_question_tokens, estimated_state_tokens, partition_rows
 
 
 def predict_batches(classifier, X, output, failures):
@@ -51,18 +58,38 @@ def predict_batches(classifier, X, output, failures):
                 outcomes.append((position, None, {**context, **error_details(error)}))
         if not missing:
             return outcomes
+        for group in partition_rows(missing, classifier.max_input_tokens, classifier.max_question_tokens):
+            outcomes.extend(send(group))
+        return outcomes
+
+    def send(missing):
+        outcomes = []
         began = time.monotonic()
-        ledger = {'row_positions': [c['row_position'] for c, _, _ in missing], 'rows': len(missing)}
+        shared = estimated_state_tokens(classifier.target_name)
+        sizes = [estimated_question_tokens(request) for _, request, _ in missing]
+        ledger = {'row_positions': [c['row_position'] for c, _, _ in missing], 'rows': len(missing),
+                  'estimated_input_tokens': shared + sum(sizes),
+                  'estimated_largest_question_tokens': shared + max(sizes),
+                  'token_estimate_method': 'utf8_json_bytes_plus_framing'}
         try:
             response = classifier.backend.predict_batch([request for _, request, _ in missing])
         except Exception as error:
-            ledger.update(seconds=time.monotonic() - began, status='failed', **error_details(error))
+            split = context_limit_error(error) and len(missing) > 1
+            ledger.update(seconds=time.monotonic() - began, status='split' if split else 'failed',
+                          **error_details(error))
             with classifier._lock:
                 classifier.batch_records.append(ledger)
             if blocks_run(error):
                 raise
-            return outcomes + [(context['row_position'], None, {**context, **error_details(error)})
-                               for context, _, _ in missing]
+            if split:
+                middle = len(missing) // 2
+                return send(missing[:middle]) + send(missing[middle:])
+            detail = error_details(error)
+            if context_limit_error(error):
+                detail['message'] = ('A single row exceeds the API context limit; it cannot be '
+                                     'split further without dropping features.')
+            return [(context['row_position'], None, {**context, **detail})
+                    for context, _, _ in missing]
         ledger.update(seconds=time.monotonic() - began, status='received', response=json_safe(response))
         with classifier._lock:
             classifier.batch_records.append(ledger)

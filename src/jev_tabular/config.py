@@ -49,6 +49,8 @@ class Config:
     api: APIConfig = field(default_factory=APIConfig)
     concurrency: int = 24
     batch_size: int = 50
+    max_input_tokens: int = 60000
+    max_question_tokens: int = 30000
     selection: Selection = field(default_factory=Selection)
     cache_dir: str = "cache/predictions"
     output_dir: str = "outputs/smoke"
@@ -56,8 +58,14 @@ class Config:
     label_descriptions: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        if type(self.batch_size) is not int or self.batch_size < 1:
-            raise ValueError("batch_size must be a positive integer")
+        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 50:
+            raise ValueError("batch_size must be between 1 and 50")
+        for name, ceiling in (("max_input_tokens", 64000), ("max_question_tokens", 32000)):
+            value = getattr(self, name)
+            if type(value) is not int or not 1 <= value <= ceiling:
+                raise ValueError(f"{name} must be between 1 and {ceiling}")
+        if self.max_question_tokens > self.max_input_tokens:
+            raise ValueError("max_question_tokens must not exceed max_input_tokens")
         if type(self.concurrency) is not int or self.concurrency < 1:
             raise ValueError("concurrency must be a positive integer")
         for key in ("cache_dir", "output_dir"):

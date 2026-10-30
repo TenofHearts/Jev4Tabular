@@ -85,8 +85,19 @@ model, per-HTTP-operation timeout in seconds, SDK retry count, concurrency,
 dataset names, split IDs (`r{repeat}f{fold}`), cache directory, and output directory.
 `batch_size` is set to 50 in both configs and the estimator default. Each HTTP
 request contains up to 50 row-specific Choice questions; only uncached rows are
-sent, and the final batch may be smaller. Row features live inside each question's
-structured instructions, while shared state contains the target name.
+sent. Batches shrink dynamically for wide rows, with a hard cap of 50. Row features
+live inside each question's structured instructions, while shared state contains
+the target name.
+
+`max_input_tokens: 60000` and `max_question_tokens: 30000` set conservative sizing
+budgets below Jev's standard request/question context limits. The SDK exposes no
+local Jev tokenizer, so sizing counts UTF-8 JSON bytes plus framing headroom; this
+is an estimate, not an exact token count. A large single-row estimate is sent
+alone, since the estimate may overstate its actual tokens. If the API explicitly
+returns HTTP 400 with `max_tokens_exceeded`, the batch is bisected and retried,
+retaining successful children. Other HTTP 400 errors are not blindly retried. A
+single row rejected for context size is recorded explicitly; features are never
+silently dropped and long-context mode is not enabled.
 `--batch-size 50` overrides YAML; `--batch-size 1` restores single-row requests.
 
 Concurrency remains 24 **HTTP requests**, so up to 1,200 row decisions can be in
@@ -193,9 +204,12 @@ for a separate experiment. No new predictions are made by dry-run.
 `result.json` counts actual batch calls in `prediction_requests` and separately
 reports `prediction_rows`, `cache_hits`, and `batch_size`. `batches.json` retains
 one entry per HTTP call, with row positions, elapsed time, raw answers and usage.
-Token totals count each batch once, even if some answers are invalid. Row records
+Token totals count each batch once, even if some answers are invalid. Context-size
+rejections and split attempts are recorded with token estimates and the provider's
+error body; they count as HTTP calls, without invented token usage. Row records
 refer to their batch request ID and mark usage as batch-scoped. Dry-run estimates
-HTTP batches separately from prediction rows; cache savings are not included.
+HTTP batches at the row cap separately from prediction rows; token sizing can
+increase call counts, and cache savings and retries are not included.
 
 Batch-mode caches use the actual question-scoped row layout, independently of
 batch size. This keeps cached rows reusable when changing 50 to another batch
@@ -229,6 +243,11 @@ atomically, so interruption loses at most in-flight responses. The resolution
 probe is repeated on each live invocation. Cache keys include request content
 and model identity. Token totals count new calls only; resolution usage is
 recorded separately. Do not run two processes against the same output directory.
+
+Boolean-label scoring uses explicit column reindexing, so `False`/`True` classes
+are treated as labels rather than a Boolean mask. Previously scoring-failed jobs
+can be retried with `--resume`, reusing their cached predictions. Restart any
+running process before resuming to load the corrected scorer and dynamic batching.
 
 ## Start fresh with confidence
 

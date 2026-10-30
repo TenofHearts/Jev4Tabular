@@ -31,11 +31,19 @@ def scalar(value):
 
 class JevClassifier:
     def __init__(self, backend, *, cache_dir="cache/predictions", concurrency=24,
-                 target_name="target", instructions="", label_descriptions=None, batch_size=50):
+                 target_name="target", instructions="", label_descriptions=None, batch_size=50,
+                 max_input_tokens=60000, max_question_tokens=30000):
         if type(concurrency) is not int or concurrency < 1:
             raise PredictionValidationError("concurrency must be positive")
-        if type(batch_size) is not int or batch_size < 1:
-            raise PredictionValidationError("batch_size must be a positive integer")
+        if type(batch_size) is not int or not 1 <= batch_size <= 50:
+            raise PredictionValidationError("batch_size must be between 1 and 50")
+        for name, value, ceiling in (("max_input_tokens", max_input_tokens, 64000),
+                                     ("max_question_tokens", max_question_tokens, 32000)):
+            if type(value) is not int or not 1 <= value <= ceiling:
+                raise PredictionValidationError(f"{name} must be between 1 and {ceiling}")
+            setattr(self, name, value)
+        if max_question_tokens > max_input_tokens:
+            raise PredictionValidationError("max_question_tokens must not exceed max_input_tokens")
         self.batch_size = batch_size
         self.batch_records = []
         self.backend = backend

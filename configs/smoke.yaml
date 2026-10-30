@@ -4,7 +4,9 @@ api:
   timeout: 60
   retries: 3
 concurrency: 24
-batch_size: 50
+batch_size: 50               # Maximum rows per request
+max_input_tokens: 60000      # Conservative sizing budget below the request limit
+max_question_tokens: 30000   # Shared state + one question
 selection:
   datasets: []                 # Empty discovers all classification datasets
   splits: [r0f0]

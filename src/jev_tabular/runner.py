@@ -33,7 +33,7 @@ def score_predictions(task, y, probabilities):
     encoded_y = cleaner.transform(y)
     # LabelCleaner's transform_proba renames columns in place; it does not sort
     # them. Align the original-label frame first, including binary positive class.
-    ordered = probabilities.loc[:, cleaner.ordered_class_labels]
+    ordered = probabilities.reindex(columns=cleaner.ordered_class_labels)
     encoded_p = cleaner.transform_proba(ordered, as_pandas=True)
     if scorer.needs_pred:
         values = probabilities.idxmax(axis=1)
@@ -108,6 +108,8 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                     eval_metric=get_metric(task.eval_metric, problem_type=task.problem_type),
                     validation_metadata=task.get_validation_metadata(),
                     classifier_options={"cache_dir": config.cache_dir, "concurrency": config.concurrency, "batch_size": config.batch_size,
+                                        "max_input_tokens": config.max_input_tokens,
+                                        "max_question_tokens": config.max_question_tokens,
                                         "instructions": config.instructions.get(job.dataset, ""),
                                         "label_descriptions": config.label_descriptions.get(job.dataset, {})},
                 )

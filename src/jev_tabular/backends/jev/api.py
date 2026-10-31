@@ -2,7 +2,7 @@
 import threading
 import uuid
 
-from .errors import PredictionValidationError
+from ...errors import PredictionValidationError
 from .token_limits import MAX_BATCH_ROWS, row_question
 
 

@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import pandas as pd
 from test_classifier import FakeBackend
 
-from jev_tabular.benchmark import benchmark_batches
+from jev_tabular.backends.jev.benchmark import benchmark_batches
 from jev_tabular.config import Config
 from jev_tabular.tasks import Job
 

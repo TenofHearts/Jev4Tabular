@@ -28,22 +28,26 @@ def main(argv=None):
         if args.batch_size is not None:
             if not 1 <= args.batch_size <= 50:
                 raise RunError("--batch-size must be between 1 and 50")
+            if config.model_type == "llm" and args.batch_size != 1:
+                raise RunError("LLM requests support batch-size 1 only")
             config.batch_size = args.batch_size
         if args.output_dir:
             config.output_dir = args.output_dir
         if args.command == "check-config":
             print(json.dumps({"configuration": config.redacted(),
-                              "credential_present": bool(os.environ.get("TYPESAFE_API_KEY"))}, indent=2))
+                              "credential_present": bool(os.environ.get("TYPESAFE_API_KEY" if config.model_type == "jev" else config.credential_env))}, indent=2))
         elif args.command == "check-api":
-            from .api import SDKBackend
-            backend = SDKBackend(config.api)
-            print(json.dumps(backend.resolve(), indent=2))
+            from .backends import create_backend
+            backend = create_backend(config)
+            print(json.dumps(backend.check() if hasattr(backend, "check") else backend.resolve(), indent=2))
         elif args.command == "benchmark-batches":
-            from .api import SDKBackend
-            from .benchmark import benchmark_batches
+            from .backends import create_backend
+            from .backends.jev.benchmark import benchmark_batches
             from .tasks import discover
+            if config.model_type != "jev":
+                raise ValueError("benchmark-batches supports Jev only")
             job = discover(config.selection)[0]
-            backend = SDKBackend(config.api)
+            backend = create_backend(config)
             root, report = benchmark_batches(config, job, backend)
             print(json.dumps({"output": str(root), "status": report["status"],
                               "selected_batch_size": report["selected_batch_size"],
@@ -75,14 +79,14 @@ def main(argv=None):
                                   "prediction_rows_upper_bound": sum(j.test_rows for j in pending),
                                   "prediction_requests_at_batch_cap": sum(math.ceil(j.test_rows / config.batch_size)
                                                                           for j in pending),
-                                  "model_resolution_requests": 1,
+                                  "model_resolution_requests": 1 if config.model_type == "jev" else 0,
                                   "cache_discount": "unknown until requests are serialized"}, indent=2))
             else:
-                from .api import SDKBackend
+                from .backends import create_backend
                 from .runner import run
                 print(f"Output: {config.output_dir}; {len(pending)} pending, {len(reused)} reused",
                       file=sys.stderr, flush=True)
-                backend = SDKBackend(config.api)
+                backend = create_backend(config)
                 backend.resolve()
                 root, summary = run(config, jobs, backend, resume=args.resume is not None,
                                     resume_paths=resume_paths,

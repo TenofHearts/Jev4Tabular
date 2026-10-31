@@ -285,3 +285,63 @@ checks explicitly.
 Implementation verification in this workspace used Python 3.12.8, pandas 2.2.3,
 numpy 2.2.1 and a locally cached PyYAML 6.0.3. All offline checks, including the installed SDK and TabArena integrations,
 pass. The completed live smoke result remains under `outputs/smoke`.
+
+## LLM classification
+
+Install the `llm` extra, set `OPENAI_API_KEY`, and edit the endpoint and model in
+`configs/llm-smoke.yaml`. Run with `jev-tabular run --config configs/llm-smoke.yaml`.
+The LLM returns a class identifier only; no confidence or probabilities are requested.
+Dataset splits and row recovery are shared with Jev. LLMs report accuracy;
+new Jev runs also record accuracy alongside their official metric.
+Resume remains managed by the harness and rejects reuse across model types.
+
+```sh
+uv sync --locked --extra tabarena --extra llm --group dev
+# Set OPENAI_API_KEY and replace YOUR_MODEL in configs/llm-smoke.yaml.
+uv run jev-tabular check-config --config configs/llm-smoke.yaml
+uv run jev-tabular check-api --config configs/llm-smoke.yaml
+uv run jev-tabular run --config configs/llm-smoke.yaml --dry-run
+uv run jev-tabular run --config configs/llm-smoke.yaml
+uv run jev-tabular run --config configs/llm-smoke.yaml --resume
+```
+
+`credential_env` names the environment variable holding the LLM key; its value is
+never written to run metadata. LLM endpoints include the API prefix (for example,
+`https://api.openai.com/v1`). Each row uses one chat-completions request. Concurrency,
+timeout and retries remain configurable; generation controls use endpoint defaults.
+`check-api` makes one explicit synthetic request, while run initialization makes
+no LLM resolution request. Configured model aliases are recorded alongside returned
+model names and may change at the provider over time.
+
+The model interface is `fit(X, y)`, `predict_result(X)`, and `cleanup()`.
+`PredictionResult` contains original-label predictions, optional probabilities,
+row diagnostics and failures. `data.py` prepares the shared schema and label
+vocabulary; `evaluation.py` computes accuracy and optional official scores;
+`runner.py` and `runs.py` own persistence and resume. Jev retains its existing
+batch implementation and cache keys. `backends/llm.py` owns only its prompt, choice parser,
+transport and adapter, delegating cached row execution to `inference.py`.
+
+Incomplete LLM splits retain successful labels and null failed rows, with
+`probabilities: null`; only complete splits are scored. Changing model type,
+endpoint, model, prompt-processing version, instructions or label descriptions
+prevents incompatible completed-result reuse. Existing completed Jev results
+remain reusable and are not rewritten to backfill accuracy.
+
+Backend-specific modules live under `src/jev_tabular/backends/`:
+
+```text
+jev_tabular/
+  backends/
+    __init__.py       # Backend/model factories and processing signatures
+    jev/             # Jev API, classifier, adapter, batching and batch benchmark
+    llm.py           # LLM prompt, parser, API transport and adapter
+  data.py            # Shared table/schema preparation
+  evaluation.py      # Shared evaluation
+  inference.py       # Cached row execution
+  runner.py          # Shared run orchestration
+  runs.py            # Shared resume and reports
+```
+
+CLI commands and configuration files are unchanged. Python backend imports now use
+`jev_tabular.backends.jev.*` and `jev_tabular.backends.llm`; the public
+`from jev_tabular import JevClassifier` import is preserved.

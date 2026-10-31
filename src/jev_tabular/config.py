@@ -46,6 +46,8 @@ class Selection:
 
 @dataclass
 class Config:
+    model_type: str = "jev"
+    credential_env: str = "OPENAI_API_KEY"
     api: APIConfig = field(default_factory=APIConfig)
     concurrency: int = 24
     batch_size: int = 50
@@ -58,6 +60,12 @@ class Config:
     label_descriptions: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        if self.model_type not in {"jev", "llm"}:
+            raise ValueError("model_type must be jev or llm")
+        if not isinstance(self.credential_env, str) or not self.credential_env.isidentifier():
+            raise ValueError("credential_env must be an environment variable name")
+        if self.model_type == "llm":
+            self.batch_size = 1
         if type(self.batch_size) is not int or not 1 <= self.batch_size <= 50:
             raise ValueError("batch_size must be between 1 and 50")
         for name, ceiling in (("max_input_tokens", 64000), ("max_question_tokens", 32000)):

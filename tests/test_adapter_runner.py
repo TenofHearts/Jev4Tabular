@@ -59,9 +59,9 @@ class AdapterRunnerTests(unittest.TestCase):
                                                "autogluon.core.metrics": metrics})
         self.modules.start()
         self.addCleanup(self.modules.stop)
-        sys.modules.pop("jev_tabular.adapter", None)
-        self.adapter = importlib.import_module("jev_tabular.adapter").JevSystemModel
-        self.addCleanup(lambda: sys.modules.pop("jev_tabular.adapter", None))
+        sys.modules.pop("jev_tabular.backends.jev.adapter", None)
+        self.adapter = importlib.import_module("jev_tabular.backends.jev.adapter").JevSystemModel
+        self.addCleanup(lambda: sys.modules.pop("jev_tabular.backends.jev.adapter", None))
         self.config = Config(cache_dir=self.tmp.name + "/cache", output_dir=self.tmp.name + "/outputs", batch_size=1)
 
     def model(self, problem="binary", backend=None):
@@ -176,7 +176,7 @@ class AdapterRunnerTests(unittest.TestCase):
         config.output_dir = self.tmp.name + "/full"
         with patch("jev_tabular.cli.load_config", return_value=config), \
              patch("jev_tabular.tasks.discover", return_value=jobs), \
-             patch("jev_tabular.api.SDKBackend") as sdk, \
+             patch("jev_tabular.backends.jev.api.SDKBackend") as sdk, \
              contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["run", "--resume", str(smoke), "--dry-run"]), 0)
             sdk.assert_not_called()

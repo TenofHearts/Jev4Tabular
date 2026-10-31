@@ -38,7 +38,7 @@ def response_details(response):
 
 def blocks_run(error):
     # Account-wide errors cannot be fixed by advancing to another row or dataset.
-    return getattr(error, 'status', None) in {401, 402, 403}
+    return getattr(error, 'status', getattr(error, 'status_code', None)) in {401, 402, 403}
 
 
 def context_limit_error(error):
@@ -103,3 +103,10 @@ def error_details(error):
             traceback = traceback.tb_next
         result['location'] = f'{traceback.tb_frame.f_code.co_name}:{traceback.tb_lineno}'
     return result
+
+
+class BackendError(Exception):
+    """Sanitized transport failure with a status the shared harness can inspect."""
+    def __init__(self, status=None):
+        self.status = status
+        super().__init__('Inference request failed')

@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
-from jev_tabular.api import SDKBackend
+from jev_tabular.backends.jev.api import SDKBackend
 from jev_tabular.config import APIConfig
 
 

@@ -3,11 +3,9 @@ import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
-
-from .classifier import scalar
-from .errors import RowPredictionError, blocks_run, error_details
+from .backends import decision_policy, processing_signature
+from .errors import blocks_run, error_details
+from .evaluation import evaluate, score_predictions
 from .runs import RunError, job_directory, prepare_resume, resume_directories, write_results
 from .storage import atomic_json
 from .tasks import TABARENA_REVISION, load_task
@@ -15,7 +13,7 @@ from .tasks import TABARENA_REVISION, load_task
 
 def package_versions():
     result = {}
-    for name in ("jev-tabular", "typesafe-sdk", "tabarena", "bencheval", "pandas", "numpy"):
+    for name in ("jev-tabular", "typesafe-sdk", "openai", "tabarena", "bencheval", "pandas", "numpy"):
         try:
             result[name] = version(name)
         except PackageNotFoundError:
@@ -23,34 +21,11 @@ def package_versions():
     return result
 
 
-def score_predictions(task, y, probabilities):
-    """Use the task's official scorer and its framework label ordering."""
-    from autogluon.core.data.label_cleaner import LabelCleaner
-    from autogluon.core.metrics import get_metric
-    scorer = get_metric(task.eval_metric, problem_type=task.problem_type)
-    # Encoding is confined to evaluation; Jev always sees original semantic labels.
-    cleaner = LabelCleaner.construct(problem_type=task.problem_type, y=pd.Series(probabilities.columns))
-    encoded_y = cleaner.transform(y)
-    # LabelCleaner's transform_proba renames columns in place; it does not sort
-    # them. Align the original-label frame first, including binary positive class.
-    ordered = probabilities.reindex(columns=cleaner.ordered_class_labels)
-    encoded_p = cleaner.transform_proba(ordered, as_pandas=True)
-    if scorer.needs_pred:
-        values = probabilities.idxmax(axis=1)
-        pred = cleaner.transform(values)
-    elif task.problem_type == "binary":
-        pred = encoded_p.iloc[:, 1].to_numpy() if getattr(encoded_p, "ndim", 1) == 2 else np.asarray(encoded_p)
-    else:
-        pred = np.asarray(encoded_p)
-    return {"metric": task.eval_metric, "score": float(scorer(encoded_y, pred)),
-            "error": float(scorer.error(encoded_y, pred))}
-
-
 def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, scorer=score_predictions,
         resume=False, resume_paths=(), progress=None):
     if model_factory is None:
-        from .adapter import JevSystemModel
-        model_factory = JevSystemModel
+        from .backends import create_model
+        model_factory = create_model(config)
     root = Path(config.output_dir)
     if not resume and root.exists() and any(root.rglob("metadata.json")):
         raise RunError(f"Output already contains a run: {root}. Use --resume or --output-dir.")
@@ -66,10 +41,8 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
     experiment = {"configuration": config.redacted(), "model_identity": identity,
                   "tabarena_revision": TABARENA_REVISION, "packages": package_versions(),
                   "jobs": [j.public() for j in jobs], "protocol": "zero-shot-v1",
-                  "decision_policy": {"prediction": "probability_argmax",
-                                      "request_layout": "question_features_v1" if config.batch_size > 1 else "state_features_v1",
-                                      "confidence": "api_choice_confidence",
-                                      "rounding": "normalize_two_decimal_roundoff_capped_at_0.05"}}
+                  "processing_signature": processing_signature(config),
+                  "decision_policy": decision_policy(config)}
     root.mkdir(parents=True, exist_ok=True)
     experiment["resume_sources"] = [str(p.resolve()) for p in sources if p.resolve() != root.resolve()]
     atomic_json(root / "metadata.json", experiment)
@@ -117,28 +90,31 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                 model.fit(X_train, y_train)
                 fitted = time.monotonic()
                 stage = "predicting"
-                probabilities = model.predict_proba(X_test)
+                prediction = model.predict_result(X_test)
                 predicted = time.monotonic()
-                stage = "scoring"
-                metrics = scorer(task, y_test, probabilities)
                 stage = "saving"
-                # JSON preserves original label types and column order; row order matches X_test.
-                atomic_json(directory / "predictions.json", {
-                    "status": "complete", "classes": [scalar(c) for c in probabilities.columns],
-                    "option_to_label": model.classifier.option_to_label_,
-                    "index": [scalar(i) for i in X_test.index],
-                    "predictions": [scalar(x) for x in probabilities.idxmax(axis=1)],
-                    "probabilities": probabilities.to_numpy().tolist(),
-                    **model.classifier.decision_details(len(X_test)),
-                })
-                records = model.classifier.records
-                atomic_json(directory / "requests.json", records)
-                atomic_json(directory / "batches.json", model.classifier.batch_records)
-                atomic_json(directory / "row_failures.json", [])
+                atomic_json(directory / "predictions.json", prediction.payload(X_test.index))
+                atomic_json(directory / "requests.json", prediction.records)
+                atomic_json(directory / "batches.json", prediction.batch_records)
+                atomic_json(directory / "row_failures.json", prediction.failures)
+                if prediction.failures:
+                    failure = {"status": "incomplete", "job": job.public(), "stage": "predicting",
+                               "successful_rows": len(X_test) - len(prediction.failures),
+                               "failed_rows": len(prediction.failures), "total_rows": len(X_test),
+                               "seconds": time.monotonic() - started,
+                               "message": f"{len(prediction.failures)} rows failed",
+                               **prediction.statistics}
+                    atomic_json(directory / "status.json", failure)
+                    summary["incomplete"].append(failure)
+                    if progress:
+                        progress(position, len(jobs), job, "incomplete")
+                    continue
+                stage = "scoring"
+                metrics = evaluate(task, y_test, prediction, scorer)
+                stage = "saving"
                 result = {"status": "complete", "job": job.public(), "metrics": metrics,
                           "fit_seconds": fitted - started, "predict_seconds": predicted - fitted,
-                          "total_seconds": time.monotonic() - started,
-                          **model.classifier.request_statistics()}
+                          "total_seconds": time.monotonic() - started, **prediction.statistics}
 
                 atomic_json(marker, result)  # Written last; this is the sole completion marker.
                 atomic_json(directory / "status.json", {"status": "complete", "job": job.public()})
@@ -147,41 +123,16 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                     progress(position, len(jobs), job, "complete")
                 completed.append((marker, result))
                 write_results(root, completed)
-            except RowPredictionError as exc:
-                # Preserve every successful prediction, but never score missing rows.
-                valid = np.isfinite(exc.probabilities).all(axis=1)
-                labels = model.classifier.classes_
-                atomic_json(directory / "predictions.json", {
-                    "status": "incomplete", "classes": [scalar(c) for c in labels],
-                    **model.classifier.decision_details(len(X_test)),
-                    "option_to_label": model.classifier.option_to_label_,
-                    "index": [scalar(i) for i in X_test.index],
-                    "predictions": [scalar(labels[row.argmax()]) if ok else None
-                                    for row, ok in zip(exc.probabilities, valid)],
-                    "probabilities": [row.tolist() if ok else None
-                                      for row, ok in zip(exc.probabilities, valid)],
-                })
-                atomic_json(directory / "row_failures.json", exc.failures)
-                atomic_json(directory / "requests.json", model.classifier.records)
-                atomic_json(directory / "batches.json", model.classifier.batch_records)
-                failure = {"status": "incomplete", "job": job.public(), "stage": stage,
-                           "successful_rows": int(valid.sum()), "failed_rows": len(exc.failures),
-                           "total_rows": len(X_test), "seconds": time.monotonic() - started,
-                           **model.classifier.request_statistics(), **error_details(exc)}
-                atomic_json(directory / "status.json", failure)
-                summary["incomplete"].append(failure)
-                if progress:
-                    progress(position, len(jobs), job, f"incomplete: {failure['message']}")
             except BaseException as exc:
                 interrupted = not isinstance(exc, Exception)
                 state = "interrupted" if interrupted else "failed"
                 failure = {"status": state, "job": job.public(), "stage": stage,
                            "seconds": time.monotonic() - started, **error_details(exc)}
                 atomic_json(directory / "status.json", failure)
-                if model is not None and hasattr(model, "classifier"):
-                    atomic_json(directory / "requests.json", model.classifier.records)
-                    atomic_json(directory / "batches.json", model.classifier.batch_records)
-                    atomic_json(directory / "row_failures.json", getattr(model.classifier, "failures", []))
+                if model is not None and hasattr(model, "prediction_processor"):
+                    atomic_json(directory / "requests.json", model.prediction_processor.records)
+                    atomic_json(directory / "batches.json", model.prediction_processor.batch_records)
+                    atomic_json(directory / "row_failures.json", getattr(model.prediction_processor, "failures", []))
                 summary[state].append(failure)
                 if progress:
                     progress(position, len(jobs), job, f"{state} at {stage}: {failure['message']}")

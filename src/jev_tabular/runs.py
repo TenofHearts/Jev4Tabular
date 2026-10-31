@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
+from .backends import processing_signature
 from .storage import canonical
 from .tasks import TABARENA_REVISION
 
@@ -65,12 +66,19 @@ def prepare_resume(config, jobs, paths):
     versions = set()
     for key, (marker, result, metadata) in matched.items():
         previous = metadata['configuration']
+        if previous.get('model_type', 'jev') != config.model_type:
+            raise RunError(f'Resume model type differs: {marker}')
+        signature = metadata.get('processing_signature')
+        if signature is None and config.model_type == 'llm':
+            raise RunError(f'Resume processing signature missing: {marker}')
+        if signature is not None and signature != processing_signature(config):
+            raise RunError(f'Resume processing signature differs: {marker}')
         model = metadata['model_identity']['model']
         if (previous['api']['endpoint'] != config.api.endpoint
                 or metadata.get('tabarena_revision') != TABARENA_REVISION
                 or metadata.get('protocol') != 'zero-shot-v1'
                 or (config.api.model not in {model, previous['api']['model']}
-                    and config.api.model not in {'jev', 'jev-latest'})):
+                    and not (config.model_type == 'jev' and config.api.model in {'jev', 'jev-latest'}))):
             raise RunError(f'Resume model, endpoint or protocol differs: {marker}')
         dataset = selected[key].dataset
         for field in ('instructions', 'label_descriptions'):
@@ -92,7 +100,7 @@ def write_results(root, completed):
     """A single table for all completed jobs, including reused results."""
     stream = io.StringIO()
     fields = ['dataset', 'split', 'problem_type', 'metric', 'score', 'error',
-              'prediction_requests', 'cache_hits', 'total_seconds', 'result_path']
+              'accuracy', 'prediction_requests', 'cache_hits', 'total_seconds', 'result_path']
     writer = csv.DictWriter(stream, fieldnames=fields)
     writer.writeheader()
     for path, result in completed:

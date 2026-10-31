@@ -1,0 +1,12 @@
+model_type: llm
+credential_env: OPENAI_API_KEY
+api:
+  endpoint: https://api.openai.com/v1
+  model: YOUR_MODEL
+  timeout: 60
+  retries: 3
+batch_size: 1
+selection:
+  splits: [r0f0]
+  max_datasets: 1
+output_dir: outputs/llm-smoke

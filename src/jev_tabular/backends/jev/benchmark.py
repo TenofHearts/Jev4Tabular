@@ -6,11 +6,11 @@ from statistics import median
 
 import numpy as np
 
+from ...errors import error_details
+from ...runner import score_predictions
+from ...storage import atomic_json
+from ...tasks import load_task
 from .classifier import JevClassifier
-from .errors import error_details
-from .runner import score_predictions
-from .storage import atomic_json
-from .tasks import load_task
 
 
 def benchmark_batches(config, job, backend, *, task_loader=load_task, scorer=score_predictions):

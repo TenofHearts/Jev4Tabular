@@ -3,7 +3,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import islice
 
-from .errors import (
+from ...errors import (
     PredictionValidationError,
     blocks_run,
     context_limit_error,

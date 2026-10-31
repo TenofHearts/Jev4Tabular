@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from jev_tabular.classifier import JevClassifier
+from jev_tabular.backends.jev.classifier import JevClassifier
 from jev_tabular.errors import RowPredictionError, error_details
 
 

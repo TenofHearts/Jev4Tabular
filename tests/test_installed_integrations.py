@@ -23,7 +23,7 @@ class InstalledSDKTests(unittest.TestCase):
         import httpx2
         from typesafe_sdk import RetryPolicy, TypeSafeClient
 
-        from jev_tabular.api import SDKBackend
+        from jev_tabular.backends.jev.api import SDKBackend
         from jev_tabular.config import APIConfig
         self.calls = []
         def handler(request):
@@ -60,7 +60,7 @@ class InstalledSDKTests(unittest.TestCase):
         import httpx2
         from typesafe_sdk import TypeSafeClient
 
-        from jev_tabular.api import SDKBackend
+        from jev_tabular.backends.jev.api import SDKBackend
         from jev_tabular.config import APIConfig
         sent = []
         def handler(request):
@@ -92,7 +92,7 @@ class InstalledTabArenaTests(unittest.TestCase):
         from autogluon.core.metrics import get_metric
         from tabarena.benchmark.task.metadata import ValidationMetadata
 
-        from jev_tabular.adapter import JevSystemModel
+        from jev_tabular.backends.jev.adapter import JevSystemModel
         from jev_tabular.runner import score_predictions
         with tempfile.TemporaryDirectory() as directory:
             for problem, labels, metric in [

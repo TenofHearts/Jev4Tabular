@@ -1,4 +1,4 @@
-"""Discover the official classification grid; no handwritten dataset roster."""
+"""Discover the official task grid; no handwritten dataset roster."""
 from dataclasses import dataclass
 
 TABARENA_REVISION = "f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4"
@@ -27,7 +27,7 @@ def discover(selection, collection=None):
     jobs = []
     available = set()
     for task in collection:
-        if task.problem_type not in {"binary", "multiclass"}:
+        if task.problem_type not in set(selection.problem_types):
             continue
         name = task.tabarena_task_name
         available.add(name)
@@ -40,13 +40,13 @@ def discover(selection, collection=None):
                             split.num_instances_test, task.problem_type, task.eval_metric, task))
     unknown = set(selection.datasets) - available
     if unknown:
-        raise ValueError(f"Unknown classification datasets: {sorted(unknown)}")
+        raise ValueError(f"Unknown datasets for selected problem types: {sorted(unknown)}")
     jobs.sort(key=lambda j: (j.test_rows, j.dataset, j.repeat, j.fold))
     if selection.max_datasets:
         names = list(dict.fromkeys(j.dataset for j in jobs))[:selection.max_datasets]
         jobs = [j for j in jobs if j.dataset in names]
     if not jobs:
-        raise ValueError("Selection contains no classification jobs")
+        raise ValueError("Selection contains no jobs")
     # Collection ingest can be split-unrolled or multi-split; never schedule duplicates.
     unique = {(j.dataset, j.split): j for j in jobs}
     return list(unique.values())

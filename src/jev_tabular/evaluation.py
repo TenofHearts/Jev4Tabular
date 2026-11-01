@@ -8,6 +8,9 @@ def score_predictions(task, y, probabilities):
     from autogluon.core.data.label_cleaner import LabelCleaner
     from autogluon.core.metrics import get_metric
     scorer = get_metric(task.eval_metric, problem_type=task.problem_type)
+    if task.problem_type == "regression":
+        return {"metric": task.eval_metric, "score": float(scorer(y, probabilities)),
+                "error": float(scorer.error(y, probabilities))}
     # Encoding is confined to evaluation; Jev always sees original semantic labels.
     cleaner = LabelCleaner.construct(problem_type=task.problem_type, y=pd.Series(probabilities.columns))
     encoded_y = cleaner.transform(y)
@@ -27,6 +30,8 @@ def score_predictions(task, y, probabilities):
 
 
 def evaluate(task, y, result, scorer=score_predictions):
+    if getattr(task, "problem_type", None) == "regression":
+        return scorer(task, y, np.asarray(result.predictions, dtype=float))
     accuracy = float(np.mean(np.asarray(result.predictions, dtype=object) == y.to_numpy()))
     metrics = (scorer(task, y, result.probabilities) if result.probabilities is not None
                else {"metric": "accuracy", "score": accuracy, "error": 1 - accuracy})

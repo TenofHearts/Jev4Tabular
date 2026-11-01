@@ -10,7 +10,7 @@ from .errors import PredictionValidationError, error_details
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Zero-shot Jev on TabArena classification tasks")
+    parser = argparse.ArgumentParser(description="Zero-shot Jev on TabArena classification and regression tasks")
     parser.add_argument("command", choices=["check-config", "check-api", "list-tasks", "run", "benchmark-batches"])
     parser.add_argument("--config", default="configs/smoke.yaml")
     parser.add_argument("--dry-run", action="store_true")

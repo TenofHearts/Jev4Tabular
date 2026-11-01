@@ -47,6 +47,9 @@ def predict_batches(classifier, X, output, failures):
                     'instructions': {'task': original['question']['instructions'],
                                      'features': original['state']['features']},
                     'criteria': original['question']['criteria']}}
+                if original.get('question_type') == 'score':
+                    key['regression_policy'] = original['regression_policy']
+                    key['question_type'] = 'score'
                 cached = classifier.cache.get(key, dict(classifier.backend.identity))
                 if cached is not None:
                     outcomes.append(record_row(context, cached, key, True, started))

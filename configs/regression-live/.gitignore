@@ -1,0 +1,4 @@
+# Keep the reusable live-test configuration; generated results remain local.
+*
+!.gitignore
+!config.yaml

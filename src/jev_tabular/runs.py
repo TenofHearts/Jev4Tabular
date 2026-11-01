@@ -65,6 +65,10 @@ def prepare_resume(config, jobs, paths):
     matched = {key: record for key, record in completed_results(paths).items() if key in selected}
     versions = set()
     for key, (marker, result, metadata) in matched.items():
+        if selected[key].problem_type == "regression":
+            from .regression import REGRESSION_POLICY
+            if metadata.get("regression_policy") != REGRESSION_POLICY:
+                raise RunError(f"Resume regression policy differs: {marker}")
         previous = metadata['configuration']
         if previous.get('model_type', 'jev') != config.model_type:
             raise RunError(f'Resume model type differs: {marker}')

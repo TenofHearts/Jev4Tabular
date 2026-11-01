@@ -35,12 +35,17 @@ class SDKBackend:
 
     def _predict(self, request):
         from typesafe_sdk import Choice
+        if request.get("question_type") == "score":
+            from typesafe_sdk import Score
         response = self.client.system_one(
             state=request["state"],
-            questions={"target": Choice(**request["question"])},
+            questions={"target": (Score if request.get("question_type") == "score" else Choice)(**request["question"])},
             model=self.resolved_model or self.settings.model,
         )
         model = self._accept_model(response.model)
+        if request.get("question_type") == "score":
+            return {"model": model, "score": response.scores["target"].score,
+                    "usage": response.usage.model_dump(), "request_id": response.request_id}
         answer = response.choices["target"]
         return {"model": model, "probabilities": answer.probabilities, "choice": answer.choice,
                 "confidence": answer.confidence,
@@ -62,6 +67,8 @@ class SDKBackend:
     def predict_batch(self, requests):
         """One independent Choice per row, with features scoped to that question."""
         from typesafe_sdk import Choice
+        if any(request.get("question_type") == "score" for request in requests):
+            from typesafe_sdk import Score
 
         if not requests:
             raise ValueError("A batch must contain at least one row")
@@ -71,7 +78,7 @@ class SDKBackend:
         if any(request["state"]["target_name"] != target for request in requests):
             raise ValueError("A batch must share the same target")
         questions = {
-            f"row_{i}": Choice(**{k: v for k, v in row_question(request).items() if k != "type"})
+            f"row_{i}": (Score if request.get("question_type") == "score" else Choice)(**{k: v for k, v in row_question(request).items() if k != "type"})
             for i, request in enumerate(requests)
         }
         response = self.client.system_one(
@@ -81,6 +88,10 @@ class SDKBackend:
         model = self._accept_model(response.model)
         answers = []
         for i in range(len(requests)):
+            if requests[i].get("question_type") == "score":
+                answer = response.scores.get(f"row_{i}")
+                answers.append({"model": model, "score": answer.score} if answer is not None else None)
+                continue
             answer = response.choices.get(f"row_{i}")
             answers.append({"model": model, "choice": answer.choice,
                             "confidence": answer.confidence, "probabilities": answer.probabilities}

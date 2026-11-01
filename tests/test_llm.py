@@ -101,7 +101,7 @@ class LLMTests(unittest.TestCase):
         config = Config(model_type='llm', api=APIConfig(endpoint=self.backend.identity['endpoint'],
                         model='model-v1'), cache_dir=self.tmp.name + '/cache',
                         output_dir=self.tmp.name + '/run', concurrency=1)
-        jobs = discover(Selection(max_datasets=1, splits=['r0f0']), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"], max_datasets=1, splits=['r0f0']), fixture_collection())
         task = NS(problem_type='binary', eval_metric='log_loss',
                   get_train_test_split=lambda **kw: (self.X, self.y, self.X, self.y),
                   get_validation_metadata=lambda: NS(get_target_name=lambda: 'target'))

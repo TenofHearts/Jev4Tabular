@@ -29,10 +29,16 @@ def benchmark_batches(config, job, backend, *, task_loader=load_task, scorer=sco
         atomic_json(path, report)
         task = task_loader(job)
         X_train, y_train, X, y = task.get_train_test_split(fold=job.fold, repeat=job.repeat)
-        classifier = JevClassifier(backend, target_name=task.get_validation_metadata().get_target_name(),
+        from .regressor import JevRegressor
+        processor = JevRegressor if getattr(task, "problem_type", None) == "regression" else JevClassifier
+        classifier = processor(backend, target_name=task.get_validation_metadata().get_target_name(),
                                    instructions=config.instructions.get(job.dataset, ''),
                                    label_descriptions=config.label_descriptions.get(job.dataset, {}))
         classifier.fit(X_train, y_train)
+        if isinstance(classifier, JevRegressor) and classifier.minimum_ == classifier.maximum_:
+            report.update(status="complete", rows=len(X), prediction_requests=0,
+                          constant_prediction=classifier.minimum_)
+            return root, report
         requests = [classifier.request(dict(zip(X.columns, row)))
                     for row in X.itertuples(index=False, name=None)]
         report['rows'] = len(X)
@@ -65,7 +71,8 @@ def benchmark_batches(config, job, backend, *, task_loader=load_task, scorer=sco
             metrics = None
             if not failures and len(values) == len(X):
                 import pandas as pd
-                probabilities = pd.DataFrame(np.array(values), index=X.index, columns=classifier.classes_)
+                probabilities = (np.array(values) if getattr(task, "problem_type", None) == "regression" else
+                                 pd.DataFrame(np.array(values), index=X.index, columns=classifier.classes_))
                 metrics = scorer(task, y, probabilities)
             result = {'trial': trial, 'batch_size': size, 'seconds': seconds,
                       'http_calls': len(records), 'successful_rows': len(values),

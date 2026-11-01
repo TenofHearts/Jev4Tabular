@@ -141,6 +141,9 @@ class JevClassifier(TabularSchema):
                     values[position] = record.get(key)
         return result
 
+    def _prediction_width(self):
+        return len(self.classes_)
+
     def predict_proba(self, X):
         if not hasattr(self, "classes_"):
             raise PredictionValidationError("Call fit before prediction")
@@ -148,7 +151,7 @@ class JevClassifier(TabularSchema):
         if list(X.columns) != self.feature_names_in_:
             raise PredictionValidationError("Prediction schema differs from fit schema")
         # Keep successes in position and attempt every row, even if a neighbor fails.
-        output = np.full((len(X), len(self.classes_)), np.nan)
+        output = np.full((len(X), self._prediction_width()), np.nan)
         failures = []
         self.failures = failures
         self.partial_probabilities_ = output

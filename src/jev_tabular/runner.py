@@ -43,6 +43,8 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                   "jobs": [j.public() for j in jobs], "protocol": "zero-shot-v1",
                   "processing_signature": processing_signature(config),
                   "decision_policy": decision_policy(config)}
+    from .regression import REGRESSION_POLICY
+    experiment["regression_policy"] = REGRESSION_POLICY
     root.mkdir(parents=True, exist_ok=True)
     experiment["resume_sources"] = [str(p.resolve()) for p in sources if p.resolve() != root.resolve()]
     atomic_json(root / "metadata.json", experiment)

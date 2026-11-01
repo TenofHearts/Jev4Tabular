@@ -135,4 +135,4 @@ class InstalledTabArenaTests(unittest.TestCase):
         from jev_tabular.tasks import discover
         jobs = discover(Selection())
         self.assertTrue(jobs)
-        self.assertEqual({j.problem_type for j in jobs}, {"binary", "multiclass"})
+        self.assertEqual({j.problem_type for j in jobs}, {"binary", "multiclass", "regression"})

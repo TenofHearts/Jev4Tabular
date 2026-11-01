@@ -31,13 +31,16 @@ class Selection:
     datasets: list[str] = field(default_factory=list)
     splits: list[str] = field(default_factory=list)
     max_datasets: int | None = None
+    problem_types: list[str] = field(default_factory=lambda: ["binary", "multiclass", "regression"])
 
     def __post_init__(self):
         import re
-        for name in ("datasets", "splits"):
+        for name in ("datasets", "splits", "problem_types"):
             values = getattr(self, name)
             if not isinstance(values, list) or any(not isinstance(x, str) for x in values):
                 raise ValueError(f"selection.{name} must be a list of strings")
+        if not self.problem_types or set(self.problem_types) - {"binary", "multiclass", "regression"}:
+            raise ValueError("Invalid selection.problem_types")
         if any(not re.fullmatch(r"r\d+f\d+", x) for x in self.splits):
             raise ValueError("splits must use r{repeat}f{fold} notation")
         if self.max_datasets is not None and (type(self.max_datasets) is not int or self.max_datasets < 1):

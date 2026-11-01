@@ -9,7 +9,7 @@ MAX_BATCH_ROWS = 50
 
 
 def row_question(request):
-    return {'type': 'choice', 'instructions': {
+    return {'type': request.get('question_type', 'choice'), 'instructions': {
         'task': request['question']['instructions'], 'features': request['state']['features']},
         'criteria': request['question']['criteria']}
 

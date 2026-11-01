@@ -1,0 +1,23 @@
+# Run from the repository root:
+# .venv/bin/jev-tabular run --config configs/regression-live/config.yaml --resume
+# --resume also works on the first run; later runs reuse completed jobs and valid rows.
+# Results are written alongside this YAML; the row cache stays in its cache/ subdirectory.
+model_type: jev
+api:
+  endpoint: https://api.typesafe.ai
+  model: jev-latest
+  timeout: 60
+  retries: 3
+concurrency: 1
+batch_size: 50
+max_input_tokens: 60000
+max_question_tokens: 30000
+selection:
+  problem_types: [regression]
+  datasets: []             # All regression datasets
+  splits: []               # All official repeats and folds
+  max_datasets: null
+cache_dir: configs/regression-live/cache
+output_dir: configs/regression-live
+instructions: {}
+label_descriptions: {}

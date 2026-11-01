@@ -49,14 +49,14 @@ class ConfigTaskTests(unittest.TestCase):
 
     def test_discovery_filters_and_all_splits(self):
         jobs = discover(Selection(), fixture_collection())
-        self.assertEqual(len(jobs), 4)
-        self.assertEqual({j.problem_type for j in jobs}, {"binary", "multiclass"})
+        self.assertEqual(len(jobs), 6)
+        self.assertEqual({j.problem_type for j in jobs}, {"binary", "multiclass", "regression"})
         small = discover(Selection(splits=["r0f0"], max_datasets=1), fixture_collection())
-        self.assertEqual([(j.dataset, j.split) for j in small], [("a", "r0f0")])
+        self.assertEqual([(j.dataset, j.split) for j in small], [("c", "r0f0")])
         chosen = discover(Selection(datasets=["b"]), fixture_collection())
         self.assertEqual(len(chosen), 2)
         with self.assertRaises(ValueError):
-            discover(Selection(datasets=["c"]), fixture_collection())
+            discover(Selection(datasets=["c"], problem_types=["binary", "multiclass"]), fixture_collection())
 
     def test_local_preflight_and_dryrun_never_create_sdk_client(self):
         with patch("jev_tabular.tasks.discover", return_value=discover(Selection(), fixture_collection())), \
@@ -65,4 +65,4 @@ class ConfigTaskTests(unittest.TestCase):
             self.assertEqual(main(["check-config"]), 0)
             self.assertEqual(main(["run", "--dry-run", "--output-dir", "/tmp/jev-test-dryrun-unused"]), 0)
             self.assertNotIn("TOP-SECRET", out.getvalue())
-            self.assertIn('"prediction_rows_upper_bound": 10', out.getvalue())
+            self.assertIn('"prediction_rows_upper_bound": 12', out.getvalue())

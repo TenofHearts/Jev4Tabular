@@ -84,7 +84,7 @@ class AdapterRunnerTests(unittest.TestCase):
             self.assertEqual(model.backend.calls[0]["state"]["target_name"], "meaningful_target")
 
     def test_resume_skips_completed_jobs_and_no_substitute_on_failure(self):
-        jobs = discover(Selection(), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"]), fixture_collection())
         def loader(job):
             if job.dataset == "b":
                 raise ValueError("a task failed")
@@ -107,7 +107,7 @@ class AdapterRunnerTests(unittest.TestCase):
         self.assertNotIn("a task failed", (root / "summary.json").read_text())
 
     def test_interruption_persists_status_and_successful_rows(self):
-        jobs = discover(Selection(max_datasets=1, splits=["r0f0"]), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"], max_datasets=1, splits=["r0f0"]), fixture_collection())
         backend = FakeBackend()
         backend.fail_after = 1
         # Use concurrency one to deterministically interrupt after the first cached row.
@@ -126,7 +126,7 @@ class AdapterRunnerTests(unittest.TestCase):
 
     def test_native_resume_reuses_previous_run_and_keeps_readable_outputs(self):
         from jev_tabular.runs import RunError
-        jobs = discover(Selection(), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"]), fixture_collection())
         backend = FakeBackend()
         kwargs = {"task_loader": lambda _: fixture_task(), "model_factory": self.adapter,
                       "scorer": lambda *args: {"metric": "log_loss", "score": 0.5, "error": 0.5}}
@@ -151,7 +151,7 @@ class AdapterRunnerTests(unittest.TestCase):
 
     def test_legacy_hashed_smoke_is_reused(self):
         from jev_tabular.runs import prepare_resume
-        jobs = discover(Selection(max_datasets=1, splits=["r0f0"]), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"], max_datasets=1, splits=["r0f0"]), fixture_collection())
         root, _ = run(self.config, jobs, FakeBackend(), task_loader=lambda _: fixture_task(),
                       model_factory=self.adapter, scorer=lambda *args: {"score": 0.5})
         # The reader also supports the original hash/hash layout.
@@ -169,7 +169,7 @@ class AdapterRunnerTests(unittest.TestCase):
         import io
 
         from jev_tabular.cli import main
-        jobs = discover(Selection(), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"]), fixture_collection())
         smoke, _ = run(self.config, jobs[:1], FakeBackend(), task_loader=lambda _: fixture_task(),
                        model_factory=self.adapter, scorer=lambda *args: {"score": 0.5})
         config = copy.deepcopy(self.config)
@@ -196,7 +196,7 @@ class AdapterRunnerTests(unittest.TestCase):
                 result["confidence"] = 0.72
                 return result
         backend = FlakyBackend()
-        jobs = discover(Selection(max_datasets=1, splits=["r0f0"]), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"], max_datasets=1, splits=["r0f0"]), fixture_collection())
         calls = []
         def scorer(*args):
             calls.append(True)
@@ -230,7 +230,7 @@ class AdapterRunnerTests(unittest.TestCase):
     def test_account_error_stops_following_jobs(self):
         class PaymentError(Exception):
             status = 402
-        jobs = discover(Selection(), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"]), fixture_collection())
         backend = FakeBackend(response=PaymentError())
         _, summary = run(self.config, jobs, backend, task_loader=lambda _: fixture_task(),
                          model_factory=self.adapter)
@@ -247,7 +247,7 @@ class AdapterRunnerTests(unittest.TestCase):
                   get_train_test_split=lambda **kw: (X, y, X, y),
                   get_validation_metadata=lambda: NS(target_name="meaningful_target"))
         self.config.batch_size = 50
-        jobs = discover(Selection(max_datasets=1, splits=["r0f0"]), fixture_collection())
+        jobs = discover(Selection(problem_types=["binary", "multiclass"], max_datasets=1, splits=["r0f0"]), fixture_collection())
         root, summary = run(self.config, jobs, BatchBackend(), task_loader=lambda _: task,
                             model_factory=self.adapter,
                             scorer=lambda *args: {"metric": "log_loss", "score": 0.5, "error": 0.5})

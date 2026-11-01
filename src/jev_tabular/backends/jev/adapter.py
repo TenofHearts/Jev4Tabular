@@ -21,14 +21,17 @@ class JevSystemModel(ExternalSystemModel):
         self.classifier_options = classifier_options or {}
 
     def _fit_system(self, X, y, *, target_name, problem_type, **kwargs):
-        if problem_type not in {"binary", "multiclass"}:
-            raise ValueError("Only binary and multiclass classification are supported")
-        self.classifier = JevClassifier(
+        from .regressor import JevRegressor
+        processor = JevRegressor if problem_type == "regression" else JevClassifier
+        self.classifier = processor(
             self.backend, target_name=target_name, **self.classifier_options,
         ).fit(X, y)
         return self
 
     def predict_result(self, X):
+        from .regressor import JevRegressor
+        if isinstance(self.classifier, JevRegressor):
+            return self.classifier.predict_result(X)
         try:
             probabilities = self.predict_proba(X)
         except RowPredictionError as error:

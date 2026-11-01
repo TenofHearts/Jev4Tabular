@@ -1,15 +1,13 @@
 # Jev on TabArena
 
-Evaluate TypeSafe Jev as a direct zero-shot classifier on TabArena v0.1 binary and
-multiclass datasets. `fit` records original feature names and the class vocabulary;
+Evaluate TypeSafe Jev and LLMs on TabArena v0.1 binary, multiclass, and regression datasets. `fit` records original feature names and the class vocabulary;
 it does not learn parameters, retain training rows, or send labeled examples.
-Each test row produces one `Choice` question; up to 50 questions share an HTTP request. Regression and multilabel tasks are
-outside this project.
+Each test row produces one `Choice` question; up to 50 questions share an HTTP request. Regression uses ordered `Score` questions; multilabel tasks are outside this project.
 
 The integration follows the official [TypeSafe Python SDK](https://docs.typesafe.ai/sdk/python)
 and TabArena's [hosted-system example](https://github.com/autogluon/tabarena/blob/f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4/examples/benchmarking/run_quickstart_tabarena_system.py).
 TabArena and bencheval are pinned to commit
-`f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4`. Classification tasks and official outer
+`f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4`. Tasks and official outer
 splits are discovered from its shipped metadata. The runner uses TabArena's task
 loaders, `get_train_test_split`, `ExternalSystemModel`, and task-selected AutoGluon
 scorers. There is no tuning, validation split, bagging, or baseline substitution.
@@ -345,3 +343,40 @@ jev_tabular/
 CLI commands and configuration files are unchanged. Python backend imports now use
 `jev_tabular.backends.jev.*` and `jev_tabular.backends.llm`; the public
 `from jev_tabular import JevClassifier` import is preserved.
+
+## Regression
+
+The shipped configurations explicitly select classification only with
+`problem_types: [binary, multiclass]`. Regression remains opt-in in these configs.
+Jev uses 10 anchors to respect the live service score criteria limit.
+
+Discovery includes binary, multiclass, and regression tasks when
+`selection.problem_types` is omitted. Unrestricted configurations can therefore
+schedule additional datasets. Filter
+the same discovery grid with optional `selection.problem_types`:
+
+```yaml
+selection:
+  problem_types: [regression]  # Or [binary, multiclass] for classification only.
+```
+
+Both backends preserve feature names and target units and require finite numeric
+training targets. Jev retains only the training-target minimum and maximum and
+uses 10 evenly spaced anchors (score levels 0–9). Fractional expected scores map
+linearly back to target units, so predictions are bounded by the training range.
+Constant training targets produce constant predictions with no prediction requests.
+Training examples are never sent. LLM regression asks for one finite numeric value
+with no prose; its predictions are not clipped to the training range.
+
+Regression uses the official task-selected AutoGluon scorer on raw numeric targets
+and predictions. Results contain `metric`, `score`, and `error`, without accuracy;
+the existing CSV accuracy column is blank. Prediction artifacts have empty class
+metadata and no probability matrix. Regression policy versions are persisted and
+part of request cache identities. Failed rows remain incomplete and only validated
+responses enter the cache. Completed classification jobs, including legacy runs,
+remain reusable independently in mixed runs. The confidence-analysis report script
+skips regression results.
+
+The regression-v2 policy replaces the rejected 21-anchor rubric. Its cache identity
+and resume checks prevent reuse of regression-v1 results; classification cache
+identities and completed results are unchanged.

@@ -1,0 +1,24 @@
+# Start the author's decision server before using a local configuration.
+# Set api.revision to the weights + serving-code revision for reproducible caching.
+model_type: glide-1.2
+credential_env: FASTINO_API_KEY
+api:
+  endpoint: https://api.fastino.ai/v1
+  model: fastino/GLiDE
+  deployment: api
+  protocol: systemone
+  timeout: 120
+  retries: 3
+  revision: ''
+batch_size: 1
+concurrency: 1
+selection:
+  splits:
+  - r0f0
+  max_datasets: 1
+  problem_types:
+  - binary
+  - multiclass
+  - regression
+cache_dir: cache/tfm/glide-1.2-api
+output_dir: outputs/tfm/glide-1.2-api

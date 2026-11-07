@@ -1,0 +1,24 @@
+# Start the author's decision server before using a local configuration.
+# Set api.revision to the weights + serving-code revision for reproducible caching.
+model_type: jeff-1.1-medium
+credential_env: JEFF_API_KEY
+api:
+  endpoint: http://127.0.0.1:8013/v1
+  model: Jeff-1.1-Medium
+  deployment: local
+  protocol: systemone
+  timeout: 120
+  retries: 3
+  revision: ''
+batch_size: 1
+concurrency: 1
+selection:
+  splits:
+  - r0f0
+  max_datasets: 1
+  problem_types:
+  - binary
+  - multiclass
+  - regression
+cache_dir: cache/tfm/jeff-1.1-medium-local
+output_dir: outputs/tfm/jeff-1.1-medium-local

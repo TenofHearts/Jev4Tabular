@@ -69,10 +69,12 @@ class JevClassifier(TabularSchema):
         if not np.isfinite(values).all() or (values < 0).any() or (values > 1).any():
             raise PredictionValidationError("Invalid probabilities")
         total = values.sum()
-        # Responses are often rounded to two decimals. Bound the rounding error
-        # by half a last-place unit per class, capped at 5 percentage points.
-        rounded = np.allclose(values, np.round(values, 2), atol=1e-12, rtol=0)
-        tolerance = min(0.05, 0.005 * len(values)) if rounded else 1e-5
+        # Bound rounding by half a last-place unit per class, capped at 5 points.
+        # Jev uses two decimals; other backends may declare additional precisions.
+        digits = getattr(self.backend, "probability_rounding_digits", (2,))
+        tolerances = [min(0.05, 0.5 * 10**(-d) * len(values)) for d in digits
+                      if np.allclose(values, np.round(values, d), atol=1e-12, rtol=0)]
+        tolerance = max([1e-5, *tolerances])
         if total <= 0 or abs(total - 1) > tolerance + 1e-12:
             raise PredictionValidationError(
                 f"Probabilities sum to {total:.12g}; expected 1 within {tolerance:.6g}")

@@ -1,0 +1,26 @@
+# Start the author's decision server before using a local configuration.
+# Set api.revision to the weights + serving-code revision for reproducible caching.
+model_type: mammoth-1
+credential_env: BASETEN_API_KEY
+api:
+  endpoint: https://inference.baseten.co/v1
+  model: decision-models/baseten-mammoth-27b-latest
+  deployment: api
+  protocol: systemone
+  timeout: 120
+  retries: 3
+  revision: ''
+  options:
+    service_tier: default
+batch_size: 1
+concurrency: 1
+selection:
+  splits:
+  - r0f0
+  max_datasets: 1
+  problem_types:
+  - binary
+  - multiclass
+  - regression
+cache_dir: cache/tfm/mammoth-1-api
+output_dir: outputs/tfm/mammoth-1-api

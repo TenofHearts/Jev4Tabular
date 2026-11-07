@@ -733,6 +733,7 @@ name = "jev-tabular"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyyaml" },
@@ -757,6 +758,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "bencheval", marker = "extra == 'tabarena'", git = "https://github.com/autogluon/tabarena?subdirectory=packages%2Fbencheval&rev=f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "numpy", specifier = "==2.2.1" },
     { name = "openai", marker = "extra == 'llm'", specifier = "==2.54.0" },
     { name = "pandas", specifier = "==2.2.3" },

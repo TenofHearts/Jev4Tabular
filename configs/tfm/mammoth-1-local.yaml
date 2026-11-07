@@ -1,0 +1,24 @@
+# Start the author's decision server before using a local configuration.
+# Set api.revision to the weights + serving-code revision for reproducible caching.
+model_type: mammoth-1
+credential_env: BASETEN_API_KEY
+api:
+  endpoint: http://127.0.0.1:8000/v1
+  model: baselabs/mammoth-1
+  deployment: local
+  protocol: systemone
+  timeout: 120
+  retries: 3
+  revision: ''
+batch_size: 1
+concurrency: 1
+selection:
+  splits:
+  - r0f0
+  max_datasets: 1
+  problem_types:
+  - binary
+  - multiclass
+  - regression
+cache_dir: cache/tfm/mammoth-1-local
+output_dir: outputs/tfm/mammoth-1-local

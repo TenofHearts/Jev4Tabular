@@ -1,0 +1,26 @@
+# Start the author's decision server before using a local configuration.
+# Set api.revision to the weights + serving-code revision for reproducible caching.
+model_type: h2o-lightning-31b
+credential_env: H2O_API_KEY
+api:
+  endpoint: https://h2olightning.com/v1
+  model: h2o-lightning-31b
+  deployment: api
+  protocol: systemone
+  timeout: 120
+  retries: 3
+  revision: ''
+  options:
+    mode: decision_index
+batch_size: 1
+concurrency: 1
+selection:
+  splits:
+  - r0f0
+  max_datasets: 1
+  problem_types:
+  - binary
+  - multiclass
+  - regression
+cache_dir: cache/tfm/h2o-lightning-31b-api
+output_dir: outputs/tfm/h2o-lightning-31b-api

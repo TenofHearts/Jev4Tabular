@@ -79,7 +79,7 @@ def main(argv=None):
                                   "prediction_rows_upper_bound": sum(j.test_rows for j in pending),
                                   "prediction_requests_at_batch_cap": sum(math.ceil(j.test_rows / config.batch_size)
                                                                           for j in pending),
-                                  "model_resolution_requests": 1 if config.model_type == "jev" else 0,
+                                  "model_resolution_requests": 0 if config.model_type == "llm" else 1,
                                   "cache_discount": "unknown until requests are serialized"}, indent=2))
             else:
                 from .backends import create_backend

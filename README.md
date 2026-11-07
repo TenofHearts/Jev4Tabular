@@ -380,3 +380,11 @@ skips regression results.
 The regression-v2 policy replaces the rejected 21-anchor rubric. Its cache identity
 and resume checks prevent reuse of regression-v1 results; classification cache
 identities and completed results are unchanged.
+
+## Additional decision backends
+
+OpenAI Decisions, H2O-Lightning-31B/4B, Jeff-1.1-Medium, Mammoth-1,
+GLiDE 1.2 and StartLux Decision v1.1 are available through the decision adapter.
+Use the hosted or local-server examples in `configs/tfm/`. See
+[TFM_BACKENDS.md](TFM_BACKENDS.md) for availability, installation, configuration
+and adaptation limitations, including provider confidence and regression semantics.

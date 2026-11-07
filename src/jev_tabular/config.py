@@ -13,10 +13,43 @@ class APIConfig:
     model: str = "jev-latest"
     timeout: float = 60
     retries: int = 3
+    deployment: str = "api"
+    protocol: str = "systemone"
+    revision: str = ""
+    options: dict = field(default_factory=dict)
 
     def __post_init__(self):
         url = urlsplit(self.endpoint)
-        if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+        if self.deployment not in {"api", "local"}:
+            raise ValueError("api.deployment must be api or local")
+        if self.protocol not in {"systemone", "decisions"}:
+            raise ValueError("api.protocol must be systemone or decisions")
+        if not isinstance(self.revision, str):
+            raise TypeError("api.revision must be a string")
+        if not isinstance(self.options, dict) or set(self.options) - {
+            "mode", "think_mode", "gate", "think_budget", "none_check", "service_tier"
+        }:
+            raise ValueError("Unsupported api.options; credentials and headers are not accepted")
+        for name, value in self.options.items():
+            valid = True
+            if name == "mode":
+                valid = value in {"auto", "jevbench", "decision_index", "aa"}
+            elif name == "think_mode":
+                valid = value in {"auto", "never", "always"}
+            elif name == "service_tier":
+                valid = value in {"default", "flex", "priority"}
+            elif name == "gate":
+                valid = type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1
+            elif name == "think_budget":
+                valid = type(value) is int and 1 <= value <= 4096
+            elif name == "none_check":
+                valid = type(value) is bool
+            if not valid:
+                raise ValueError(f"Invalid api.options.{name}")
+        local_http = (self.deployment == "local" and url.scheme == "http"
+                      and url.hostname in {"localhost", "127.0.0.1", "::1"})
+        if (not (url.scheme == "https" or local_http) or not url.hostname
+                or url.username or url.password or url.query or url.fragment):
             raise ValueError("api.endpoint must be an HTTPS URL without credentials, query or fragment")
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("api.model must be nonempty")
@@ -63,8 +96,23 @@ class Config:
     label_descriptions: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        if self.model_type not in {"jev", "llm"}:
-            raise ValueError("model_type must be jev or llm")
+        from .backends.tfm import PROVIDERS
+        if self.model_type not in {"jev", "llm", *PROVIDERS}:
+            raise ValueError("Unknown model_type")
+        if self.model_type == "openai-decisions" and self.api.deployment == "local":
+            raise ValueError("OpenAI Decisions has no downloadable local model")
+        if self.model_type in {"jev", "llm"} and (
+            self.api.deployment != "api" or self.api.options or self.api.revision
+            or self.api.protocol != "systemone"
+        ):
+            raise ValueError("TFM API settings apply only to TFM backends")
+        if self.model_type in PROVIDERS:
+            allowed = ({"mode"} if self.model_type.startswith("h2o-lightning-") else
+                       {"think_mode", "gate", "think_budget", "none_check"}
+                       if self.model_type == "startlux-decision-v1.1" else
+                       {"service_tier"} if self.model_type == "mammoth-1" else set())
+            if set(self.api.options) - allowed:
+                raise ValueError("api.options are not supported by the selected backend")
         if not isinstance(self.credential_env, str) or not self.credential_env.isidentifier():
             raise ValueError("credential_env must be an environment variable name")
         if self.model_type == "llm":

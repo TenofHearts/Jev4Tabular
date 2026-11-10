@@ -388,3 +388,25 @@ GLiDE 1.2 and StartLux Decision v1.1 are available through the decision adapter.
 Use the hosted or local-server examples in `configs/tfm/`. See
 [TFM_BACKENDS.md](TFM_BACKENDS.md) for availability, installation, configuration
 and adaptation limitations, including provider confidence and regression semantics.
+
+## Runtime CLI overrides
+
+Common runtime settings can override YAML with `--batch-size`, `--concurrency`,
+`--max-input-tokens`, `--max-question-tokens`, `--timeout` (seconds), `--retries`,
+and `--cache-dir`. These also work with `check-config` to inspect effective values.
+`--output-dir` and `--resume` apply to `run` only. Overrides are validated together,
+recorded in run metadata, and never written back to YAML. Model identity, provider
+options (including reasoning controls), instructions, and task selection stay in YAML.
+Token budgets control the harness's size estimates; they do not change server context.
+
+For a fresh batching test against the existing 4K-context H2O server:
+
+```sh
+trial=$(date +%Y%m%d-%H%M%S)
+uv run --no-sync jev-tabular run \
+  --config configs/tfm/h2o-lightning-4b-gguf-8gb-local.yaml \
+  --batch-size 8 --concurrency 1 \
+  --max-input-tokens 3500 --max-question-tokens 3000 \
+  --cache-dir "cache/tfm/h2o-batch8-$trial" \
+  --output-dir "outputs/tfm/h2o-batch8-$trial"
+```

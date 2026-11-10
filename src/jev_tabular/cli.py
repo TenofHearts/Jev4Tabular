@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sys
+from dataclasses import replace
 
 from .config import load_config
 from .errors import PredictionValidationError, error_details
@@ -16,23 +17,33 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--batch-size", type=int, help="Rows per HTTP request (default: YAML batch_size, 50)")
     parser.add_argument("--output-dir", help="Run directory (overrides YAML)")
+    parser.add_argument("--cache-dir", help="Prediction cache directory (overrides YAML)")
+    parser.add_argument("--concurrency", type=int, help="Maximum requests in flight (overrides YAML)")
+    parser.add_argument("--max-input-tokens", type=int, help="Estimated request token budget")
+    parser.add_argument("--max-question-tokens", type=int, help="Estimated per-question token budget")
+    parser.add_argument("--timeout", type=float, help="API timeout in seconds (overrides YAML)")
+    parser.add_argument("--retries", type=int, help="API retry count (overrides YAML)")
     parser.add_argument("--resume", nargs="?", const="", action="append", metavar="RUN_DIR",
                         help="Resume the output directory; optionally also reuse a previous run")
     args = parser.parse_args(argv)
-    if args.command != "run" and (args.resume is not None or args.output_dir or args.batch_size is not None):
-        parser.error("--resume, --output-dir and --batch-size apply to run only")
+    if args.command != "run" and (args.resume is not None or args.output_dir is not None):
+        parser.error("--resume and --output-dir apply to run only")
     backend = None
     from .runs import RunError
     try:
         config = load_config(args.config)
-        if args.batch_size is not None:
-            if not 1 <= args.batch_size <= 50:
-                raise RunError("--batch-size must be between 1 and 50")
-            if config.model_type == "llm" and args.batch_size != 1:
-                raise RunError("LLM requests support batch-size 1 only")
-            config.batch_size = args.batch_size
-        if args.output_dir:
-            config.output_dir = args.output_dir
+        overrides = {name: getattr(args, name) for name in (
+            "batch_size", "concurrency", "max_input_tokens", "max_question_tokens",
+            "cache_dir", "output_dir",
+        ) if getattr(args, name) is not None}
+        api_overrides = {name: getattr(args, name) for name in ("timeout", "retries")
+                         if getattr(args, name) is not None}
+        if config.model_type == "llm" and args.batch_size not in (None, 1):
+            raise RunError("LLM requests support batch-size 1 only")
+        try:
+            config = replace(config, api=replace(config.api, **api_overrides), **overrides)
+        except (ValueError, TypeError) as error:
+            raise RunError(f"Invalid CLI configuration: {error}") from None
         if args.command == "check-config":
             print(json.dumps({"configuration": config.redacted(),
                               "credential_present": bool(os.environ.get("TYPESAFE_API_KEY" if config.model_type == "jev" else config.credential_env))}, indent=2))

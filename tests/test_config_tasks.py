@@ -66,3 +66,34 @@ class ConfigTaskTests(unittest.TestCase):
             self.assertEqual(main(["run", "--dry-run", "--output-dir", "/tmp/jev-test-dryrun-unused"]), 0)
             self.assertNotIn("TOP-SECRET", out.getvalue())
             self.assertIn('"prediction_rows_upper_bound": 12', out.getvalue())
+
+    def test_cli_runtime_overrides_and_yaml_preservation(self):
+        path = Path('configs/tfm/h2o-lightning-4b-gguf-8gb-local.yaml')
+        original = path.read_text()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = main(['check-config', '--config', str(path), '--batch-size', '8',
+                         '--concurrency', '2', '--max-input-tokens', '3500',
+                         '--max-question-tokens', '3000', '--timeout', '180',
+                         '--retries', '0', '--cache-dir', 'cache/cli-test'])
+        import json
+        effective = json.loads(out.getvalue())['configuration']
+        self.assertEqual(code, 0)
+        self.assertEqual(effective['batch_size'], 8)
+        self.assertEqual(effective['concurrency'], 2)
+        self.assertEqual(effective['max_input_tokens'], 3500)
+        self.assertEqual(effective['max_question_tokens'], 3000)
+        self.assertEqual(effective['api']['timeout'], 180)
+        self.assertEqual(effective['api']['retries'], 0)
+        self.assertEqual(effective['cache_dir'], 'cache/cli-test')
+        self.assertEqual(effective['api']['options'], load_config(path).api.options)
+        self.assertEqual(path.read_text(), original)
+
+    def test_cli_override_validation_before_network(self):
+        for flags in (['--batch-size', '0'], ['--concurrency', '0'],
+                      ['--max-input-tokens', '3500', '--max-question-tokens', '4000'],
+                      ['--timeout', 'nan'], ['--retries', '-1'], ['--cache-dir', ''],
+                      ['--batch-size', '8', '--config', 'configs/llm-smoke.yaml']):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()), \
+                 patch('jev_tabular.backends.create_backend') as backend:
+                self.assertEqual(main(['run', *flags]), 2)
+                backend.assert_not_called()

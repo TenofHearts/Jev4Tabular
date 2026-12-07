@@ -7,6 +7,36 @@ import pandas as pd
 
 from .errors import PredictionValidationError
 
+ROW_SAMPLING = {'method': 'stratified-v1', 'seed': 0}
+
+
+def sample_test_rows(X, y, max_rows, problem_type):
+    """Choose seeded test positions within class or empirical-quantile strata."""
+    if max_rows is None or len(X) <= max_rows:
+        return X, y
+    if problem_type == 'regression':
+        ordered = np.argsort(y.to_numpy(), kind='stable')
+        groups = np.array_split(ordered, min(10, max_rows))
+    else:
+        groups = list(y.groupby(y, sort=False, observed=True, dropna=False).indices.values())
+
+    sizes = np.array([len(group) for group in groups])
+    quotas = max_rows * sizes / len(X)
+    # Give each stratum a row when feasible, then minimize departures from its quota.
+    minimum = int(max_rows >= len(groups))
+    counts = np.maximum(quotas.astype(int), minimum)
+    while counts.sum() < max_rows:
+        group = np.argmax(np.where(counts < sizes, quotas - counts, -np.inf))
+        counts[group] += 1
+    while counts.sum() > max_rows:
+        group = np.argmax(np.where(counts > minimum, counts - quotas, -np.inf))
+        counts[group] -= 1
+
+    rng = np.random.default_rng(ROW_SAMPLING['seed'])
+    positions = np.sort(np.concatenate([rng.choice(group, count, replace=False)
+                                        for group, count in zip(groups, counts)]))
+    return X.iloc[positions], y.iloc[positions]
+
 
 def scalar(value):
     if value is None or value is pd.NA or value is pd.NaT:

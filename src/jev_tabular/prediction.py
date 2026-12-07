@@ -5,6 +5,12 @@ from math import isfinite
 from .data import scalar
 
 
+def complete_class_ranking(ranking, class_ids):
+    return (isinstance(ranking, list) and len(ranking) == len(class_ids)
+            and all(isinstance(choice, str) for choice in ranking)
+            and set(ranking) == set(class_ids))
+
+
 @dataclass
 class PredictionResult:
     classes: list

@@ -16,7 +16,8 @@ from test_installed_integrations import installed
 from jev_tabular.backends.jev.regressor import JevRegressor
 from jev_tabular.backends.llm import LLMSystemModel
 from jev_tabular.config import Config, Selection
-from jev_tabular.evaluation import evaluate
+from jev_tabular.data import sample_test_rows
+from jev_tabular.evaluation import evaluate, regression_metrics
 from jev_tabular.regression import parse_numeric
 from jev_tabular.runner import run
 from jev_tabular.tasks import Job, discover
@@ -37,7 +38,9 @@ class RegressionBackend:
             raise KeyboardInterrupt()
         if self.broken and len(self.calls) == 1:
             return {**self.identity, 'choice': 'prose', 'score': True}
-        return {**self.identity, 'choice': ('2.5' if 'numeric target' in request['messages'][0]['content'] else 'class_0') if self.llm else 'class_0',
+        if self.llm and 'numeric target' in request['messages'][0]['content']:
+            return {**self.identity, 'value': 2.5}
+        return {**self.identity, 'choice': 'class_0',
                 'score': 5.625, 'probabilities': {'class_0': 0.8, 'class_1': 0.2}}
 
     def predict_batch(self, requests):
@@ -86,6 +89,27 @@ class RegressionTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parse_numeric(text)
 
+    def test_median_normalized_mae_and_interval_diagnostics(self):
+        y = np.array([0., 2., 20.])
+        metrics = regression_metrics(y, np.full(3, np.median(y)),
+                                     {'lower_bound': [-1, 3, None], 'upper_bound': [0, 5, 22]})
+        self.assertAlmostEqual(metrics['nmae'], 1)
+        self.assertAlmostEqual(regression_metrics(y, np.full(3, y.mean()))['nrmse'], 1)
+        self.assertEqual(metrics['interval_coverage'], 0.5)
+        self.assertAlmostEqual(metrics['normalized_interval_width'], 1.5 / y.std())
+        self.assertAlmostEqual(metrics['interval_valid_rate'], 2 / 3)
+        metrics = regression_metrics(y, y, {'lower_bound': [2, 3, 21], 'upper_bound': [1, 2, 20]})
+        self.assertIsNone(metrics['interval_coverage'])
+        self.assertIsNone(metrics['normalized_interval_width'])
+        self.assertEqual(metrics['interval_valid_rate'], 0.0)
+
+    def test_regression_cap_spans_quantile_strata(self):
+        y = pd.Series(np.arange(99, -1, -1), index=range(500, 600))
+        X = pd.DataFrame({'value': y.to_numpy()}, index=y.index)
+        sample, targets = sample_test_rows(X, y, 10, 'regression')
+        self.assertEqual(sorted(targets // 10), list(range(10)))
+        pd.testing.assert_index_equal(sample.index, targets.index)
+
     def test_constant_and_numeric_artifacts(self):
         backend = RegressionBackend()
         processor = self.processor(backend=backend).fit(self.X, [7, 7])
@@ -126,8 +150,12 @@ class RegressionTests(unittest.TestCase):
             scorer = get_metric(metric, problem_type='regression')
             result = evaluate(NS(problem_type='regression', eval_metric=metric), y,
                               PredictionResult([], {}, predictions))
-            self.assertEqual(result, {'metric': metric, 'score': scorer(y, np.array(predictions)),
-                                      'error': scorer.error(y, np.array(predictions))})
+            self.assertEqual(result['metric'], metric)
+            self.assertEqual(result['score'], scorer(y, np.array(predictions)))
+            self.assertEqual(result['error'], scorer.error(y, np.array(predictions)))
+            self.assertAlmostEqual(result['nrmse'], np.sqrt(2.5) / 5)
+            self.assertAlmostEqual(result['nmae'], 0.3)
+            self.assertAlmostEqual(result['spearman_rho'], 1)
             self.assertNotIn('accuracy', result)
 
     def test_real_sdk_score_single_and_batch(self):
@@ -222,7 +250,26 @@ class RegressionTests(unittest.TestCase):
         result = self.processor(cls=LLMRegressor, backend=backend).predict_result(self.X)
         self.assertEqual(result.predictions, [2.5, 2.5])
         self.assertEqual(len(backend.calls), 3)
-        self.assertEqual(processor.parse({'choice': '1000'}), 1000)
+        self.assertEqual(processor.parse({'value': 1000}), 1000)
+
+    def test_llm_interval_fields_survive_cache_without_validating_the_point_against_them(self):
+        from jev_tabular.backends.llm import LLMRegressor
+
+        backend = RegressionBackend(llm=True)
+        replies = [{'value': 1000, 'lower_bound': 10, 'upper_bound': 20},
+                   {'value': 0, 'lower_bound': float('inf'), 'upper_bound': 5}]
+        processor = self.processor(cls=LLMRegressor, backend=backend)
+        with patch.object(backend, 'predict', side_effect=replies) as predict:
+            result = processor.predict_result(self.X)
+            cached = processor.predict_result(self.X)
+        self.assertEqual(predict.call_count, 2)
+        self.assertEqual(result.predictions, [1000, 0])
+        self.assertEqual(result.failures, [])
+        payload = result.payload(self.X.index)
+        self.assertEqual(payload['lower_bound'], [10, None])
+        self.assertEqual(payload['upper_bound'], [20, 5])
+        self.assertEqual(result.records[1]['upper_bound'], 5)
+        self.assertEqual(cached.payload(self.X.index), payload)
 
     def test_regression_batch_context_recovery_and_budgets(self):
         class ContextError(Exception):

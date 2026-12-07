@@ -163,6 +163,23 @@ class AdapterRunnerTests(unittest.TestCase):
         records = prepare_resume(self.config, jobs, [old.parent])
         self.assertEqual(len(records), 1)
 
+    def test_resume_prefers_current_results_over_transitive_ancestor(self):
+        from jev_tabular.runs import completed_results
+
+        jobs = discover(Selection(problem_types=['binary'], splits=['r0f0']), fixture_collection())
+        kwargs = {'task_loader': lambda _: fixture_task(), 'model_factory': self.adapter}
+        ancestor, _ = run(self.config, jobs, FakeBackend(), scorer=lambda *args: {'score': 0.25}, **kwargs)
+        self.config.output_dir = self.tmp.name + '/newer'
+        newer, _ = run(self.config, jobs, FakeBackend(), scorer=lambda *args: {'score': 0.75}, **kwargs)
+        marker = newer / 'metadata.json'
+        metadata = json.loads(marker.read_text())
+        metadata['resume_sources'] = [str(ancestor)]
+        marker.write_text(json.dumps(metadata))
+        _, result, _ = next(iter(completed_results([newer]).values()))
+        self.assertEqual(result['metrics']['score'], 0.75)
+        _, summary = run(self.config, jobs, FakeBackend(), resume=True, resume_paths=[ancestor], **kwargs)
+        self.assertTrue(summary['reused'][0]['result_path'].startswith(str(newer)))
+
     def test_cli_resume_dryrun_excludes_completed_job_without_api(self):
         import contextlib
         import copy

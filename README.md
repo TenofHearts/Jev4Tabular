@@ -1,8 +1,10 @@
 # Jev on TabArena
 
-Evaluate TypeSafe Jev and LLMs on TabArena v0.1 binary, multiclass, and regression datasets. `fit` records original feature names and the class vocabulary;
-it does not learn parameters, retain training rows, or send labeled examples.
-Each test row produces one `Choice` question; up to 50 questions share an HTTP request. Regression uses ordered `Score` questions; multilabel tasks are outside this project.
+Evaluate TypeSafe Jev and LLMs on TabArena v0.1 binary, multiclass, and regression
+datasets. Zero-shot `fit` records schema information and the class vocabulary or
+training target range. LLMs support an opt-in few-shot protocol. Jev sends a
+`Choice` question for classification or a `Score` question for regression and
+shares up to 50 questions per HTTP request.
 
 The integration follows the official [TypeSafe Python SDK](https://docs.typesafe.ai/sdk/python)
 and TabArena's [hosted-system example](https://github.com/autogluon/tabarena/blob/f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4/examples/benchmarking/run_quickstart_tabarena_system.py).
@@ -50,7 +52,7 @@ explicit inference request**, subject to configured SDK retries; it reports mode
 identity, token usage, request ID, and elapsed time. No live requests are made by
 the test suite or during `--dry-run`.
 
-Before each real run, a single synthetic sentiment request resolves the alias to
+Before each Jev run, a single synthetic sentiment request resolves the alias to
 the concrete model returned by the API. All subsequent requests use that concrete
 name. If the API returns only an unresolved alias, the command fails before
 benchmark prediction; configure a concrete model name returned by the service.
@@ -284,18 +286,15 @@ Implementation verification in this workspace used Python 3.12.8, pandas 2.2.3,
 numpy 2.2.1 and a locally cached PyYAML 6.0.3. All offline checks, including the installed SDK and TabArena integrations,
 pass. The completed live smoke result remains under `outputs/smoke`.
 
-## LLM classification
+## LLM smoke test
 
-Install the `llm` extra, set `OPENAI_API_KEY`, and edit the endpoint and model in
-`configs/llm-smoke.yaml`. Run with `jev-tabular run --config configs/llm-smoke.yaml`.
-The LLM returns a class identifier only; no confidence or probabilities are requested.
-Dataset splits and row recovery are shared with Jev. LLMs report accuracy;
-new Jev runs also record accuracy alongside their official metric.
-Resume remains managed by the harness and rejects reuse across model types.
+Install the `llm` extra and export `OPENAI_API_KEY`. The smoke config uses
+`gpt-6.2-astra` with `api.options.reasoning_effort: low`, four concurrent requests,
+and the isolated cache `cache/llm/gpt-6.2-astra-low`. GPT-6.2 Astra's lowest
+supported reasoning effort is `low`.
 
 ```sh
 uv sync --locked --extra tabarena --extra llm --group dev
-# Set OPENAI_API_KEY and replace YOUR_MODEL in configs/llm-smoke.yaml.
 uv run jev-tabular check-config --config configs/llm-smoke.yaml
 uv run jev-tabular check-api --config configs/llm-smoke.yaml
 uv run jev-tabular run --config configs/llm-smoke.yaml --dry-run
@@ -305,25 +304,95 @@ uv run jev-tabular run --config configs/llm-smoke.yaml --resume
 
 `credential_env` names the environment variable holding the LLM key; its value is
 never written to run metadata. LLM endpoints include the API prefix (for example,
-`https://api.openai.com/v1`). Each row uses one chat-completions request. Concurrency,
-timeout and retries remain configurable; generation controls use endpoint defaults.
-`check-api` makes one explicit synthetic request, while run initialization makes
-no LLM resolution request. Configured model aliases are recorded alongside returned
-model names and may change at the provider over time.
+`https://api.openai.com/v1`). Each row uses structured JSON. Classification returns
+a hard choice, a complete ranking, and relative class plausibility scores.
+Regression returns a point estimate and an approximate 80% prediction interval.
+Both `requests.json` and `predictions.json` retain the auxiliary fields. A valid
+choice or point estimate is usable with missing or malformed auxiliary fields.
+Set `reasoning_effort`, `max_completion_tokens`, and
+`service_tier` under `api.options`. Omitted options use the endpoint's defaults.
+The completion token limit includes reasoning tokens. The smoke config starts at
+2,048 tokens and retries an answer cut off at that limit once at 8,192 tokens.
+
+`check-api` and runs with pending splits probe the API with a synthetic row using
+the selected generation settings. A rejected request stops the run before sending
+dataset rows. Predictions use the returned model ID for the whole run. A fully
+reused run skips the API. Cache and resume checks include the model, generation
+settings, and structured output version. Request logs and failure diagnostics
+record finish reasons, sanitized refusals, request IDs, and token usage when reported.
+Set `api.pin_model_snapshot: false` for a proxy that accepts only the configured
+model alias. Each response must still match the model reported during preflight.
+
+Cache writes use two-character hash prefixes to distribute entries across
+directories. Existing flat entries are still read. Cached LLM responses preserve
+the parsed auxiliary fields, and the run artifacts use validated versions with
+`null` for invalid per-class scores. Resume prefers the current run, then
+explicit sources in the order supplied, then their transitive sources.
+
+Use `api.protocol: responses` for an OpenAI Responses endpoint, or
+`api.deployment: local` and a loopback `/v1` URL for a compatible local server. Use
+`api.response_format: json_object` with endpoints that support JSON mode. The
+harness checks the primary prediction in both modes. For compatible
+Chat Completions servers, `api.options` accepts `seed` and the legacy `max_tokens`
+cap. Set `temperature` or `top_p` for endpoints with inactive reasoning. Local mode
+uses `LOCAL_LLM_API_KEY` by default when the server requires a credential.
+
+Set `few_shot_examples` to send sampled training rows before the test row. It
+defaults to zero. The sampler uses seed 0 and stratifies by class or target
+quantile. Examples use `choice` identifiers for classification and `value` for
+regression. The LLM input budget estimates
+one token per four UTF-8 bytes of the serialized prompt and schema. Increase
+`max_input_tokens` for wider rows or larger few-shot prompts if the endpoint's
+context window permits it.
 
 The model interface is `fit(X, y)`, `predict_result(X)`, and `cleanup()`.
 `PredictionResult` contains original-label predictions, optional probabilities,
 row diagnostics and failures. `data.py` prepares the shared schema and label
-vocabulary; `evaluation.py` computes accuracy and optional official scores;
+vocabulary. `evaluation.py` computes primary and supplementary metrics.
 `runner.py` and `runs.py` own persistence and resume. Jev retains its existing
 batch implementation and cache keys. `backends/llm.py` owns only its prompt, choice parser,
 transport and adapter, delegating cached row execution to `inference.py`.
 
-Incomplete LLM splits retain successful labels and null failed rows, with
-`probabilities: null`; only complete splits are scored. Changing model type,
-endpoint, model, prompt-processing version, instructions or label descriptions
-prevents incompatible completed-result reuse. Existing completed Jev results
-remain reusable and are not rewritten to backfill accuracy.
+Incomplete LLM splits retain successful labels and null failed rows. The harness
+scores complete splits and checks instructions and label descriptions before
+reusing completed results.
+
+Use `--row-progress-seconds 30` for periodic split updates and
+`--max-consecutive-row-failures 50` to stop submitting rows after 50 consecutive
+uncached failures in completion order. Requests already in flight finish and
+valid predictions enter the cache. The split remains incomplete, with attempted
+failures and unattempted rows reported separately. Both settings are also
+available in YAML as `row_progress_seconds` and `max_consecutive_row_failures`.
+
+## LLM benchmark subset and comparison
+
+`configs/llm-subset-23.yaml` selects the 23 core datasets on `r0f0`. Remove
+`selection.splits` to schedule all 396 official splits. The smaller
+`configs/llm-subset.yaml` covers nine tasks. `--max-rows` samples test rows per
+split with seed 0, stratifying by class for classification and by empirical
+target quantiles for regression. The cap and sampling method are in run metadata.
+
+```sh
+uv run jev-tabular run --config configs/llm-subset-23.yaml --max-rows 20 --dry-run
+uv run python scripts/compare_runs.py outputs/llm-subset-23 outputs/full > comparison.csv
+```
+
+The report includes completed splits with matching TabArena revisions and test
+rows across all input runs. Matthews correlation coefficient is the primary
+metric for hard-label runs, alongside accuracy, chance-adjusted balanced accuracy,
+and macro F1. Multiclass macro MRR averages reciprocal rank within each class
+with valid, complete rankings, then averages across those classes. Adjusted
+macro MRR uses the expected reciprocal rank of a uniform random ordering as its
+zero point. `ranking_valid_rate` reports the fraction of evaluated rows used.
+
+NRMSE divides RMSE by the population standard deviation of the evaluated targets.
+NMAE divides MAE by the MAE of the constant median prediction. Interval coverage
+and mean interval width use rows with finite, ordered bounds, and width is scaled
+by the evaluated target standard deviation. `interval_valid_rate` reports the
+fraction of evaluated rows with valid bounds. Spearman correlation uses average
+ranks for ties. Undefined metrics appear as blank CSV cells. `results.csv`
+includes input, output, reasoning, and cached input token totals for new
+prediction calls, including truncation retries.
 
 Backend-specific modules live under `src/jev_tabular/backends/`:
 
@@ -365,8 +434,9 @@ training targets. Jev retains only the training-target minimum and maximum and
 uses 10 evenly spaced anchors (score levels 0–9). Fractional expected scores map
 linearly back to target units, so predictions are bounded by the training range.
 Constant training targets produce constant predictions with no prediction requests.
-Training examples are never sent. LLM regression asks for one finite numeric value
-with no prose; its predictions are not clipped to the training range.
+In zero-shot runs, only the training target range is shared for LLM regression.
+The LLM can predict values beyond that range, and its approximate 80%
+prediction interval is stored alongside the point estimate.
 
 Regression uses the official task-selected AutoGluon scorer on raw numeric targets
 and predictions. Results contain `metric`, `score`, and `error`, without accuracy;

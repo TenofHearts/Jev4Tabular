@@ -1,10 +1,16 @@
 """Strict local configuration, with credentials kept outside experiment metadata."""
 import math
-from dataclasses import asdict, dataclass, field
+import re
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
+
+LLM_OPTIONS = {"reasoning_effort", "max_completion_tokens", "max_tokens", "service_tier",
+               "temperature", "top_p", "seed"}
+LLM_PROTOCOLS = {"chat_completions", "responses"}
+SERVICE_TIERS = {"auto", "default", "flex", "scale", "priority", "fast"}
 
 
 @dataclass
@@ -17,17 +23,27 @@ class APIConfig:
     protocol: str = "systemone"
     revision: str = ""
     options: dict = field(default_factory=dict)
+    truncation_retry_tokens: int | None = None
+    response_format: str = "json_schema"
+    pin_model_snapshot: bool = True
 
     def __post_init__(self):
-        url = urlsplit(self.endpoint)
+        try:
+            url = urlsplit(self.endpoint)
+        except ValueError:
+            raise ValueError("Invalid api.endpoint URL") from None
         if self.deployment not in {"api", "local"}:
             raise ValueError("api.deployment must be api or local")
-        if self.protocol not in {"systemone", "decisions"}:
-            raise ValueError("api.protocol must be systemone or decisions")
+        if self.protocol not in {"systemone", "decisions", *LLM_PROTOCOLS}:
+            raise ValueError("api.protocol must be systemone, decisions, chat_completions or responses")
+        if self.response_format not in {"json_schema", "json_object"}:
+            raise ValueError("api.response_format must be json_schema or json_object")
+        if type(self.pin_model_snapshot) is not bool:
+            raise ValueError("api.pin_model_snapshot must be true or false")
         if not isinstance(self.revision, str):
             raise TypeError("api.revision must be a string")
         if not isinstance(self.options, dict) or set(self.options) - {
-            "mode", "think_mode", "gate", "think_budget", "none_check", "service_tier"
+            "mode", "think_mode", "gate", "think_budget", "none_check", *LLM_OPTIONS
         }:
             raise ValueError("Unsupported api.options; credentials and headers are not accepted")
         for name, value in self.options.items():
@@ -37,7 +53,19 @@ class APIConfig:
             elif name == "think_mode":
                 valid = value in {"auto", "never", "always"}
             elif name == "service_tier":
-                valid = value in {"default", "flex", "priority"}
+                valid = isinstance(value, str) and value in SERVICE_TIERS
+            elif name == "reasoning_effort":
+                valid = isinstance(value, str) and value in {
+                    "none", "minimal", "low", "medium", "high", "xhigh", "max"
+                }
+            elif name in {"max_completion_tokens", "max_tokens"}:
+                valid = type(value) is int and value > 0
+            elif name == "temperature":
+                valid = type(value) in (int, float) and 0 <= value <= 2
+            elif name == "top_p":
+                valid = type(value) in (int, float) and 0 <= value <= 1
+            elif name == "seed":
+                valid = type(value) is int
             elif name == "gate":
                 valid = type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1
             elif name == "think_budget":
@@ -57,6 +85,11 @@ class APIConfig:
             raise ValueError("api.timeout must be positive and finite")
         if type(self.retries) is not int or self.retries < 0:
             raise ValueError("api.retries must be a nonnegative integer")
+        if self.truncation_retry_tokens is not None:
+            initial = self.options.get("max_completion_tokens", self.options.get("max_tokens"))
+            if (type(self.truncation_retry_tokens) is not int or initial is None
+                    or self.truncation_retry_tokens <= initial):
+                raise ValueError("api.truncation_retry_tokens must exceed the initial completion token limit")
 
 
 @dataclass
@@ -67,7 +100,6 @@ class Selection:
     problem_types: list[str] = field(default_factory=lambda: ["binary", "multiclass", "regression"])
 
     def __post_init__(self):
-        import re
         for name in ("datasets", "splits", "problem_types"):
             values = getattr(self, name)
             if not isinstance(values, list) or any(not isinstance(x, str) for x in values):
@@ -83,7 +115,7 @@ class Selection:
 @dataclass
 class Config:
     model_type: str = "jev"
-    credential_env: str = "OPENAI_API_KEY"
+    credential_env: str | None = None
     api: APIConfig = field(default_factory=APIConfig)
     concurrency: int = 24
     batch_size: int = 50
@@ -94,6 +126,10 @@ class Config:
     output_dir: str = "outputs/smoke"
     instructions: dict[str, str] = field(default_factory=dict)
     label_descriptions: dict = field(default_factory=dict)
+    max_rows: int | None = None
+    few_shot_examples: int = 0
+    row_progress_seconds: float | None = None
+    max_consecutive_row_failures: int | None = None
 
     def __post_init__(self):
         from .backends.tfm import PROVIDERS
@@ -101,18 +137,52 @@ class Config:
             raise ValueError("Unknown model_type")
         if self.model_type == "openai-decisions" and self.api.deployment == "local":
             raise ValueError("OpenAI Decisions has no downloadable local model")
-        if self.model_type in {"jev", "llm"} and (
+        if self.model_type == "jev" and (
             self.api.deployment != "api" or self.api.options or self.api.revision
             or self.api.protocol != "systemone"
         ):
             raise ValueError("TFM API settings apply only to TFM backends")
+        if self.model_type == "llm":
+            if self.api.protocol not in {"systemone", *LLM_PROTOCOLS}:
+                raise ValueError("LLM api.protocol must be chat_completions or responses")
+            if self.api.protocol == "systemone":
+                self.api = replace(self.api, protocol="chat_completions")
+            options = self.api.options
+            if set(options) - LLM_OPTIONS:
+                raise ValueError("api.options are not supported by the LLM backend")
+            if {'max_tokens', 'max_completion_tokens'} <= options.keys():
+                raise ValueError("Use one completion token limit")
+            if self.api.protocol == 'responses' and {'seed', 'max_tokens'} & options.keys():
+                raise ValueError("Responses requires max_completion_tokens and does not accept seed")
+            always_reasons = (urlsplit(self.api.endpoint).hostname == "api.openai.com"
+                              and re.fullmatch(r"gpt-(?:6\.2-(?:astra|sol)|6-astra|6\.1-sol)(?:-\d{4}-\d{2}-\d{2})?",
+                                               self.api.model))
+            effort = options.get('reasoning_effort')
+            if always_reasons and effort in {'none', 'minimal'}:
+                raise ValueError(f"{self.api.model} requires api.options.reasoning_effort of low or higher")
+            if ((always_reasons or effort not in {None, 'none'})
+                    and {'temperature', 'top_p'} & options.keys()):
+                raise ValueError("Temperature and top_p require inactive reasoning")
+        elif self.api.truncation_retry_tokens is not None or self.api.response_format != 'json_schema':
+            raise ValueError("Output format and truncation retry settings apply to the LLM backend")
+        elif not self.api.pin_model_snapshot:
+            raise ValueError("api.pin_model_snapshot applies to the LLM backend")
         if self.model_type in PROVIDERS:
+            if self.api.protocol in LLM_PROTOCOLS:
+                raise ValueError("TFM api.protocol must be systemone or decisions")
             allowed = ({"mode"} if self.model_type.startswith("h2o-lightning-") else
                        {"think_mode", "gate", "think_budget", "none_check"}
                        if self.model_type == "startlux-decision-v1.1" else
                        {"service_tier"} if self.model_type == "mammoth-1" else set())
             if set(self.api.options) - allowed:
                 raise ValueError("api.options are not supported by the selected backend")
+            if self.model_type == "mammoth-1" and self.api.options.get("service_tier", "default") not in {
+                "default", "flex", "priority"
+            }:
+                raise ValueError("Invalid api.options.service_tier for Mammoth")
+        if self.credential_env is None:
+            self.credential_env = ('LOCAL_LLM_API_KEY' if self.model_type == 'llm' and self.api.deployment == 'local'
+                                   else 'OPENAI_API_KEY')
         if not isinstance(self.credential_env, str) or not self.credential_env.isidentifier():
             raise ValueError("credential_env must be an environment variable name")
         if self.model_type == "llm":
@@ -121,12 +191,33 @@ class Config:
             raise ValueError("batch_size must be between 1 and 50")
         for name, ceiling in (("max_input_tokens", 64000), ("max_question_tokens", 32000)):
             value = getattr(self, name)
-            if type(value) is not int or not 1 <= value <= ceiling:
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+            if self.model_type != 'llm' and value > ceiling:
                 raise ValueError(f"{name} must be between 1 and {ceiling}")
-        if self.max_question_tokens > self.max_input_tokens:
+        if self.model_type != 'llm' and self.max_question_tokens > self.max_input_tokens:
             raise ValueError("max_question_tokens must not exceed max_input_tokens")
         if type(self.concurrency) is not int or self.concurrency < 1:
             raise ValueError("concurrency must be a positive integer")
+        if self.max_rows is not None and (type(self.max_rows) is not int or self.max_rows < 1):
+            raise ValueError("max_rows must be a positive integer or null")
+        if type(self.few_shot_examples) is not int or self.few_shot_examples < 0:
+            raise ValueError("few_shot_examples must be a nonnegative integer")
+        if self.few_shot_examples and self.model_type != 'llm':
+            raise ValueError("few_shot_examples applies to the LLM backend")
+        if self.row_progress_seconds is not None and (
+            type(self.row_progress_seconds) not in (int, float)
+            or not math.isfinite(self.row_progress_seconds) or self.row_progress_seconds <= 0
+        ):
+            raise ValueError("row_progress_seconds must be positive and finite")
+        if self.max_consecutive_row_failures is not None and (
+            type(self.max_consecutive_row_failures) is not int or self.max_consecutive_row_failures < 1
+        ):
+            raise ValueError("max_consecutive_row_failures must be a positive integer")
+        if self.model_type != 'llm' and (
+            self.row_progress_seconds is not None or self.max_consecutive_row_failures is not None
+        ):
+            raise ValueError("Row progress and the consecutive failure limit apply to the LLM backend")
         for key in ("cache_dir", "output_dir"):
             if not isinstance(getattr(self, key), str) or not getattr(self, key):
                 raise ValueError(f"{key} must be a nonempty path")
@@ -140,6 +231,10 @@ class Config:
 
     def redacted(self):
         return asdict(self)  # No key or arbitrary headers are accepted in this schema.
+
+    @property
+    def experiment_protocol(self):
+        return 'few-shot-v2' if self.few_shot_examples else 'zero-shot-v1'
 
 
 def load_config(path):

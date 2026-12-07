@@ -2,7 +2,9 @@
 def create_backend(config):
     if config.model_type == 'llm':
         from .llm import LLMBackend
-        return LLMBackend(config.api, config.credential_env)
+        return LLMBackend(config.api, config.credential_env,
+                          regression_only=set(config.selection.problem_types) == {'regression'},
+                          max_input_tokens=config.max_input_tokens, few_shot_examples=config.few_shot_examples)
     if config.model_type != 'jev':
         from .tfm import DecisionBackend
         return DecisionBackend(config)
@@ -19,20 +21,30 @@ def create_model(config):
 
 
 def processing_signature(config):
-    if config.model_type not in {'jev', 'llm'}:
+    if config.model_type == 'llm':
+        from .llm import processing_options
+        return {'preprocessing': 'raw-table-v1', **processing_options(config.api, config.few_shot_examples)}
+    if config.model_type != 'jev':
         return {'preprocessing': 'raw-table-v1', 'processing': 'tfm-zero-shot-v1',
                 'provider': config.model_type,
                 'protocol': 'decisions' if config.model_type == 'openai-decisions' else config.api.protocol,
                 'deployment': config.api.deployment, 'revision': config.api.revision,
                 'options': config.api.options}
-    return {'preprocessing': 'raw-table-v1',
-            'processing': 'hard-choice-v1' if config.model_type == 'llm' else 'jev-zero-shot-v1'}
+    return {'preprocessing': 'raw-table-v1', 'processing': 'jev-zero-shot-v1'}
+
+
+def regression_policy(config):
+    if config.model_type == 'llm':
+        from .llm import LLM_REGRESSION_POLICY
+        return LLM_REGRESSION_POLICY
+    from ..regression import REGRESSION_POLICY
+    return REGRESSION_POLICY
 
 
 def decision_policy(config):
     if config.model_type == 'llm':
-        return {'prediction': 'class_choice', 'request_layout': 'chat-row-v1'}
-    if config.model_type not in {'jev', 'llm'}:
+        return {'prediction': 'class_choice', 'request_layout': 'llm-json-row-v2'}
+    if config.model_type != 'jev':
         return {'prediction': 'probability_argmax',
                 'request_layout': 'question_features_v1' if config.batch_size > 1 else 'state_features_v1',
                 'confidence': 'provider_defined', 'regression': 'expected_level'}

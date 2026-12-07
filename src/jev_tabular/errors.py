@@ -31,14 +31,17 @@ def json_safe(value):
 
 
 def response_details(response):
-    """Retain answer fields only; never request credentials or arbitrary headers."""
+    """Retain validated answer fields and sanitized response diagnostics."""
     return {key: json_safe(response[key]) for key in
-            ("model", "choice", "confidence", "probabilities", "usage", "request_id") if key in response}
+            ("model", "choice", "value", "ranked_classes", "class_scores", "lower_bound", "upper_bound",
+             "confidence", "probabilities", "usage", "request_id",
+             "finish_reason", "refusal", "output_error", "attempts") if key in response}
 
 
 def blocks_run(error):
     # Account-wide errors cannot be fixed by advancing to another row or dataset.
-    return getattr(error, 'status', getattr(error, 'status_code', None)) in {401, 402, 403}
+    return (getattr(error, 'fatal', False)
+            or getattr(error, 'status', getattr(error, 'status_code', None)) in {401, 402, 403})
 
 
 def context_limit_error(error):
@@ -85,7 +88,19 @@ def error_details(error):
         message = f'Local I/O failed ({kind}, errno={error.errno}).'
     else:
         message = f'{kind} during prediction or evaluation; see the recorded stage and location.'
+    if isinstance(error, BackendError):
+        if error.message:
+            message = f'{message} {error.message}' if status is not None else error.message
+        if error.code:
+            message += f' Code: {error.code}.'
+        if error.param:
+            message += f' Parameter: {error.param}.'
     result = {'error_type': kind, 'http_status': status, 'message': message}
+    if isinstance(error, BackendError):
+        for field in ('code', 'param'):
+            value = getattr(error, field)
+            if value:
+                result[field] = value
     request_id = getattr(error, 'request_id', None)
     if isinstance(request_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,200}', request_id):
         result['request_id'] = request_id
@@ -107,6 +122,11 @@ def error_details(error):
 
 class BackendError(Exception):
     """Sanitized transport failure with a status the shared harness can inspect."""
-    def __init__(self, status=None):
+    def __init__(self, status=None, *, message=None, code=None, param=None, request_id=None, fatal=False):
         self.status = status
-        super().__init__('Inference request failed')
+        self.message = message
+        self.code = code
+        self.param = param
+        self.request_id = request_id
+        self.fatal = fatal
+        super().__init__(message or 'Inference request failed')

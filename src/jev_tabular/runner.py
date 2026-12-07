@@ -3,7 +3,8 @@ import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from .backends import decision_policy, processing_signature
+from .backends import decision_policy, processing_signature, regression_policy
+from .data import ROW_SAMPLING, sample_test_rows
 from .errors import blocks_run, error_details
 from .evaluation import evaluate, score_predictions
 from .runs import RunError, job_directory, prepare_resume, resume_directories, write_results
@@ -31,20 +32,24 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
         raise RunError(f"Output already contains a run: {root}. Use --resume or --output-dir.")
     sources = list(resume_paths)
     if resume and root.exists():
-        sources.append(root)
+        sources.insert(0, root)
     sources = resume_directories(sources)
     reused = prepare_resume(config, jobs, sources) if sources else {}
-    if reused and any(record[2]["model_identity"]["model"] != backend.identity["model"]
-                      for record in reused.values()):
-        raise RunError("Resolved model differs from resume results")
-    identity = dict(backend.identity)
+    if backend is None:
+        if len(reused) != len(jobs) or not reused:
+            raise RunError("An inference backend is required for pending jobs")
+        identity = dict(next(iter(reused.values()))[2]["model_identity"])
+    else:
+        identity = dict(backend.identity)
+        if any(record[2]["model_identity"]["model"] != identity["model"] for record in reused.values()):
+            raise RunError("Resolved model differs from resume results")
     experiment = {"configuration": config.redacted(), "model_identity": identity,
                   "tabarena_revision": TABARENA_REVISION, "packages": package_versions(),
-                  "jobs": [j.public() for j in jobs], "protocol": "zero-shot-v1",
+                  "jobs": [j.public() for j in jobs], "protocol": config.experiment_protocol,
                   "processing_signature": processing_signature(config),
-                  "decision_policy": decision_policy(config)}
-    from .regression import REGRESSION_POLICY
-    experiment["regression_policy"] = REGRESSION_POLICY
+                  "decision_policy": decision_policy(config), "regression_policy": regression_policy(config)}
+    if config.max_rows is not None:
+        experiment['row_sampling'] = ROW_SAMPLING
     root.mkdir(parents=True, exist_ok=True)
     experiment["resume_sources"] = [str(p.resolve()) for p in sources if p.resolve() != root.resolve()]
     atomic_json(root / "metadata.json", experiment)
@@ -77,16 +82,26 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                 atomic_json(directory / "status.json", {"status": "running", "job": job.public()})
                 task = task_loader(job)
                 X_train, y_train, X_test, y_test = task.get_train_test_split(fold=job.fold, repeat=job.repeat)
-                from autogluon.core.metrics import get_metric
+                X_test, y_test = sample_test_rows(X_test, y_test, config.max_rows, task.problem_type)
+                options = {"cache_dir": config.cache_dir, "concurrency": config.concurrency,
+                           "instructions": config.instructions.get(job.dataset, ""),
+                           "label_descriptions": config.label_descriptions.get(job.dataset, {})}
+                if config.model_type == 'llm':
+                    options.update(few_shot_examples=config.few_shot_examples,
+                                   row_progress_seconds=config.row_progress_seconds,
+                                   max_consecutive_row_failures=config.max_consecutive_row_failures,
+                                   row_progress=(lambda state, i=position, j=job: progress(i, len(jobs), j, state))
+                                   if progress else None)
+                    eval_metric = None
+                else:
+                    from autogluon.core.metrics import get_metric
+
+                    eval_metric = get_metric(task.eval_metric, problem_type=task.problem_type)
+                    options.update(batch_size=config.batch_size, max_input_tokens=config.max_input_tokens,
+                                   max_question_tokens=config.max_question_tokens)
                 model = model_factory(
-                    backend=backend, problem_type=task.problem_type,
-                    eval_metric=get_metric(task.eval_metric, problem_type=task.problem_type),
-                    validation_metadata=task.get_validation_metadata(),
-                    classifier_options={"cache_dir": config.cache_dir, "concurrency": config.concurrency, "batch_size": config.batch_size,
-                                        "max_input_tokens": config.max_input_tokens,
-                                        "max_question_tokens": config.max_question_tokens,
-                                        "instructions": config.instructions.get(job.dataset, ""),
-                                        "label_descriptions": config.label_descriptions.get(job.dataset, {})},
+                    backend=backend, problem_type=task.problem_type, eval_metric=eval_metric,
+                    validation_metadata=task.get_validation_metadata(), classifier_options=options,
                 )
                 stage = "fitting"
                 model.fit(X_train, y_train)
@@ -100,8 +115,9 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                 atomic_json(directory / "batches.json", prediction.batch_records)
                 atomic_json(directory / "row_failures.json", prediction.failures)
                 if prediction.failures:
+                    unattempted = prediction.statistics.get('unattempted_rows', 0)
                     failure = {"status": "incomplete", "job": job.public(), "stage": "predicting",
-                               "successful_rows": len(X_test) - len(prediction.failures),
+                               "successful_rows": len(X_test) - len(prediction.failures) - unattempted,
                                "failed_rows": len(prediction.failures), "total_rows": len(X_test),
                                "seconds": time.monotonic() - started,
                                "message": f"{len(prediction.failures)} rows failed",
@@ -109,12 +125,14 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                     atomic_json(directory / "status.json", failure)
                     summary["incomplete"].append(failure)
                     if progress:
-                        progress(position, len(jobs), job, "incomplete")
+                        state = prediction.statistics.get('stop_reason', 'incomplete')
+                        progress(position, len(jobs), job, state)
                     continue
                 stage = "scoring"
                 metrics = evaluate(task, y_test, prediction, scorer)
                 stage = "saving"
                 result = {"status": "complete", "job": job.public(), "metrics": metrics,
+                          "evaluated_rows": len(X_test),
                           "fit_seconds": fitted - started, "predict_seconds": predicted - fitted,
                           "total_seconds": time.monotonic() - started, **prediction.statistics}
 

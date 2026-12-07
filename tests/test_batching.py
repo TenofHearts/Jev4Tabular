@@ -62,7 +62,7 @@ class BatchingTests(unittest.TestCase):
         self.assertEqual(stats['prediction_rows'], 103)
         self.assertEqual(stats['tokens'], {'input_tokens': 300, 'output_tokens': 309})
         self.assertTrue(all(r['usage'] is None for r in c.records))
-        self.assertEqual(len(list(Path(self.tmp.name).glob('*.json'))), 103)
+        self.assertEqual(len(list(Path(self.tmp.name).rglob('*.json'))), 103)
 
     def test_bad_and_missing_answers_do_not_discard_neighbors_resume_only_gaps(self):
         self.backend.bad_rows = {7}
@@ -114,7 +114,7 @@ class BatchingTests(unittest.TestCase):
                           batch_size=50, concurrency=1).fit(self.X, self.y)
         with self.assertRaises(KeyboardInterrupt):
             c.predict_proba(self.X)
-        self.assertEqual(len(list(Path(self.tmp.name).glob('*.json'))), 50)
+        self.assertEqual(len(list(Path(self.tmp.name).rglob('*.json'))), 50)
         self.assertEqual(len(c.batch_records), 1)
         self.assertEqual(len(c.records), 50)
         resumed = self.classifier()

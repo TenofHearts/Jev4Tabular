@@ -1,0 +1,31 @@
+# TabArena v0.1, r0f0. For each problem type, take the two smallest test splits
+# and the dataset with the most raw features. Break ties by dataset name.
+model_type: llm
+credential_env: OPENAI_API_KEY
+api:
+  endpoint: https://api.openai.com/v1
+  model: gpt-6.2-astra
+  protocol: chat_completions
+  timeout: 120
+  retries: 5
+  truncation_retry_tokens: 8192
+  options:
+    reasoning_effort: low
+    max_completion_tokens: 2048
+concurrency: 4
+batch_size: 1
+selection:
+  problem_types: [binary, multiclass, regression]
+  splits: [r0f0]
+  datasets:
+    - blood-transfusion-service-center
+    - diabetes
+    - Bioresponse
+    - anneal
+    - maternal_health_risk
+    - hiva_agnostic
+    - QSAR_fish_toxicity
+    - concrete_compressive_strength
+    - QSAR-TID-11
+cache_dir: cache/llm/gpt-6.2-astra-low
+output_dir: outputs/llm-subset

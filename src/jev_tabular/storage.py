@@ -38,13 +38,18 @@ class PredictionCache:
         self.directory = Path(directory)
 
     def path(self, request, identity):
-        return self.directory / (digest({"format": 1, "identity": identity, "request": request}) + ".json")
+        key = digest({"format": 1, "identity": identity, "request": request})
+        return self.directory / key[:2] / (key + ".json")
 
     def get(self, request, identity):
         path = self.path(request, identity)
-        if path.exists():
+        try:
             return json.loads(path.read_text())
-        return None
+        except FileNotFoundError:
+            try:
+                return json.loads((self.directory / path.name).read_text())
+            except FileNotFoundError:
+                return None
 
     def put(self, request, identity, response):
         atomic_json(self.path(request, identity), response)

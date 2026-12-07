@@ -9,6 +9,7 @@ import pandas as pd
 
 from jev_tabular.backends.jev.classifier import JevClassifier
 from jev_tabular.errors import RowPredictionError, error_details
+from jev_tabular.storage import PredictionCache
 
 
 class FakeBackend:
@@ -91,7 +92,7 @@ class ClassifierTests(unittest.TestCase):
                 c = self.classifier(FakeBackend(response=response)).fit(self.X, [0, 1])
                 with self.assertRaises(ValueError):
                     c.predict_proba(self.X)
-                self.assertEqual(list(Path(self.tmp.name).glob("*.json")), [])
+                self.assertEqual(list(Path(self.tmp.name).rglob("*.json")), [])
         for updates in ({"choice": "unknown"}, {"model": "different"}):
             c = self.classifier(FakeBackend(response=dict(valid, **updates))).fit(self.X, [0, 1])
             with self.assertRaises(ValueError):
@@ -103,7 +104,7 @@ class ClassifierTests(unittest.TestCase):
             c.predict(self.X)
         self.assertEqual(len(failure.exception.failures), 2)
         self.assertEqual(failure.exception.failures[0]["error_type"], "PermissionError")
-        self.assertEqual(list(Path(self.tmp.name).glob("*.json")), [])
+        self.assertEqual(list(Path(self.tmp.name).rglob("*.json")), [])
 
     def test_cache_survives_interruption_and_separates_models_and_prompts(self):
         backend = FakeBackend()
@@ -207,7 +208,7 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(c.records[0]["raw_probabilities"], response["probabilities"])
         self.assertEqual(len(c.records[0]["warnings"]), 2)
         self.assertEqual(c.decision_details(2)["confidence"], [0.81, 0.81])
-        cached = next(Path(self.tmp.name).glob("*.json"))
+        cached = next(Path(self.tmp.name).rglob("*.json"))
         self.assertEqual(json.loads(cached.read_text())["confidence"], 0.81)
         self.assertEqual(json.loads(cached.read_text())["probabilities"], response["probabilities"])
 
@@ -217,6 +218,19 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(c.decision_details(2)["confidence"], [None, None])
         self.assertTrue(all("confidence" in r for r in c.records))
 
+    def test_sharded_cache_reads_existing_flat_entries(self):
+        cache = PredictionCache(self.tmp.name)
+        request = {'row': 1}
+        identity = {'model': 'example'}
+        shard_path = cache.path(request, identity)
+        flat_path = cache.directory / shard_path.name
+        flat_path.write_text(json.dumps({'choice': 'old'}))
+        self.assertEqual(cache.get(request, identity), {'choice': 'old'})
+        self.assertFalse(shard_path.exists())
+        cache.put(request, identity, {'choice': 'new'})
+        self.assertEqual(shard_path.parent.name, flat_path.name[:2])
+        self.assertEqual(cache.get(request, identity), {'choice': 'new'})
+
     def test_invalid_response_retains_answer_and_usage_for_diagnosis(self):
         response = {"model": "jev-2026-10-01", "choice": "class_1", "confidence": 0.8,
                     "probabilities": {"class_0": 0.2, "class_1": 0.2},
@@ -225,7 +239,7 @@ class ClassifierTests(unittest.TestCase):
         with self.assertRaises(RowPredictionError) as raised:
             c.predict_proba(self.X)
         self.assertEqual(raised.exception.failures[0]["response"], response)
-        self.assertEqual(list(Path(self.tmp.name).glob("*.json")), [])
+        self.assertEqual(list(Path(self.tmp.name).rglob("*.json")), [])
 
     def test_payment_error_stops_further_rows(self):
         class PaymentError(Exception):

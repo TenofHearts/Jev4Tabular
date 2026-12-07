@@ -1,20 +1,27 @@
 """Network-free coverage of hard-label inference and shared recovery."""
 import json
+import math
+import os
 import tempfile
+import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import pandas as pd
 from test_config_tasks import fixture_collection
+from test_installed_integrations import installed
 
 from jev_tabular.backends import processing_signature
-from jev_tabular.backends.llm import LLMClassifier, LLMSystemModel
-from jev_tabular.config import APIConfig, Config, Selection
+from jev_tabular.backends.llm import LLMBackend, LLMClassifier, LLMRegressor, LLMSystemModel
+from jev_tabular.config import APIConfig, Config, Selection, load_config
+from jev_tabular.errors import BackendError, blocks_run, error_details
 from jev_tabular.evaluation import evaluate
 from jev_tabular.runner import run
 from jev_tabular.runs import RunError, prepare_resume
+from jev_tabular.storage import PredictionCache
 from jev_tabular.tasks import discover
 
 
@@ -58,20 +65,71 @@ class LLMTests(unittest.TestCase):
         metrics = evaluate(None, self.y, result,
                            scorer=lambda *args: self.fail('Probability scorer called'))
         self.assertEqual(metrics['accuracy'], 0.5)
+        self.assertEqual((metrics['metric'], metrics['score'], metrics['error']), ('mcc', 0.0, 1.0))
         body = json.loads(self.backend.calls[0]['messages'][1]['content'])
+        self.assertEqual(list(body)[-1], 'features')
+        schema = self.backend.calls[0]['response_format']['json_schema']
+        self.assertTrue(schema['strict'])
+        properties = schema['schema']['properties']
+        self.assertEqual(list(properties), ['choice', 'ranked_classes', 'class_scores'])
+        self.assertEqual(properties['choice']['enum'], ['class_0', 'class_1'])
+        self.assertEqual(properties['ranked_classes'], {'type': 'array', 'items': properties['choice']})
+        self.assertEqual(properties['class_scores']['required'], ['class_0', 'class_1'])
+        self.assertEqual(properties['class_scores']['properties'],
+                         {choice: {'type': 'number'} for choice in ('class_0', 'class_1')})
+        self.assertFalse(properties['class_scores']['additionalProperties'])
         self.assertEqual(body['features'], {'signal': 1, 'missing': None})
         self.assertNotIn('target', body['features'])
         self.assertEqual(body['classes']['class_0']['label'], False)
         self.classifier().predict_result(self.X)
         self.assertEqual(len(self.backend.calls), 2)
 
+    def test_auxiliary_classification_fields_are_best_effort_and_row_aligned(self):
+        replies = [
+            {'choice': 'class_0', 'ranked_classes': ['class_1', 'class_0'],
+             'class_scores': {'class_0': 70.5, 'class_1': 80}},
+            {'choice': 'class_1', 'ranked_classes': ['class_1', 'class_1'],
+             'class_scores': {'class_0': float('nan'), 'class_1': 60, 'unknown': 90}},
+        ]
+        with patch.object(self.backend, 'predict', side_effect=replies) as predict:
+            first = self.classifier().predict_result(self.X)
+            resumed = self.classifier().predict_result(self.X)
+        self.assertEqual(predict.call_count, 2)
+        self.assertEqual(first.predictions, [False, True])
+        self.assertEqual(first.failures, [])
+        payload = first.payload(self.X.index)
+        self.assertEqual(payload['ranked_classes'], [['class_1', 'class_0'], None])
+        self.assertEqual(payload['class_scores'], [{'class_0': 70.5, 'class_1': 80}, {'class_0': None, 'class_1': 60}])
+        self.assertEqual(first.records[0]['ranked_classes'], payload['ranked_classes'][0])
+        self.assertEqual(first.records[1]['class_scores'], {'class_0': None, 'class_1': 60})
+        self.assertEqual(resumed.payload(self.X.index), payload)
+
     def test_multiclass_and_typed_labels(self):
         for labels in ([1, '1', 'other'], ['a', 'b', 'c']):
             processor = LLMClassifier(self.backend, cache_dir=self.tmp.name)
             X = pd.DataFrame({'signal': [1, 2, 3]})
             processor.fit(X, pd.Series(labels))
-            self.assertEqual(processor.parse({'choice': ' class_1 '}), labels[1])
+            self.assertEqual(processor.parse({'choice': 'class_1'}), labels[1])
             self.assertEqual(list(processor.classes_), labels)
+
+    def test_few_shot_examples_come_from_fit_and_precede_test_features(self):
+        processor = LLMClassifier(self.backend, few_shot_examples=2).fit(self.X, self.y)
+        contexts = [json.loads(processor.request({'signal': i, 'missing': None})['messages'][1]['content'])
+                    for i in (7, 8)]
+        self.assertEqual(contexts[0]['examples'], [
+            {'features': {'signal': 1, 'missing': None}, 'choice': 'class_0'},
+            {'features': {'signal': 2, 'missing': None}, 'choice': 'class_1'},
+        ])
+        for context in contexts:
+            self.assertEqual(list(context)[-2:], ['examples', 'features'])
+        self.assertEqual(contexts[0]['examples'], contexts[1]['examples'])
+
+        X = pd.DataFrame({'signal': range(9)})
+        y = ['majority'] * 7 + ['rare'] + ['majority']
+        classifier = LLMClassifier(self.backend, few_shot_examples=2).fit(X, y)
+        self.assertEqual({example['choice'] for example in classifier.examples_}, {'class_0', 'class_1'})
+        regressor = LLMRegressor(self.backend, few_shot_examples=3).fit(X, list(range(9)))
+        self.assertEqual([example['value'] // 3 for example in regressor.examples_], [0, 1, 2])
 
     def test_partial_recovery_and_cache_isolation(self):
         self.backend.bad = True
@@ -87,7 +145,6 @@ class LLMTests(unittest.TestCase):
         self.assertEqual(len(self.backend.calls), 5)
 
     def test_account_errors_stop_and_timeout_is_recoverable(self):
-        from jev_tabular.errors import BackendError
         self.backend.error = BackendError(401)
         with self.assertRaises(BackendError):
             self.classifier().predict_result(self.X)
@@ -99,7 +156,7 @@ class LLMTests(unittest.TestCase):
 
     def test_shared_runner_resume_and_signature_checks(self):
         config = Config(model_type='llm', api=APIConfig(endpoint=self.backend.identity['endpoint'],
-                        model='model-v1'), cache_dir=self.tmp.name + '/cache',
+                        model='test-alias'), cache_dir=self.tmp.name + '/cache',
                         output_dir=self.tmp.name + '/run', concurrency=1)
         jobs = discover(Selection(problem_types=["binary", "multiclass"], max_datasets=1, splits=['r0f0']), fixture_collection())
         task = NS(problem_type='binary', eval_metric='log_loss',
@@ -121,27 +178,195 @@ class LLMTests(unittest.TestCase):
             _, summary = run(config, jobs, self.backend, task_loader=lambda job: self.fail('Loaded reused task'),
                              model_factory=LLMSystemModel, resume=True)
             self.assertEqual(len(summary['reused']), 1)
+            from jev_tabular.cli import main
+            with (patch('jev_tabular.cli.load_config', return_value=config),
+                  patch('jev_tabular.tasks.discover', return_value=jobs),
+                  patch('jev_tabular.backends.create_backend', side_effect=AssertionError('Resolved cached run'))):
+                self.assertEqual(main(['run', '--resume']), 0)
+        metadata = json.loads((Path(config.output_dir) / 'metadata.json').read_text())
+        self.assertEqual(metadata['configuration']['api']['model'], 'test-alias')
+        self.assertEqual(metadata['configuration']['api']['protocol'], 'chat_completions')
+        self.assertEqual(metadata['model_identity']['model'], 'model-v1')
+        import csv
+        with (Path(config.output_dir) / 'results.csv').open() as stream:
+            row = next(csv.DictReader(stream))
+        self.assertEqual((row['macro_f1'], row['input_tokens']), ('0.3333333333333333', '2'))
+        self.assertEqual(row['metric'], 'mcc')
+        self.assertIn('macro_mrr', row)
+        self.assertIn('ranking_valid_rate', row)
+        self.assertIn('interval_coverage', row)
+        self.assertIn('interval_valid_rate', row)
+        config.max_rows = 1
+        with self.assertRaisesRegex(RunError, 'row cap differs'):
+            prepare_resume(config, jobs, [config.output_dir])
+        config.max_rows = None
         with (patch('jev_tabular.runs.processing_signature', return_value={'processing': 'changed'}),
               self.assertRaises(RunError)):
+            prepare_resume(config, jobs, [config.output_dir])
+        config.api.options['reasoning_effort'] = 'high'
+        with self.assertRaisesRegex(RunError, 'processing signature differs'):
             prepare_resume(config, jobs, [config.output_dir])
         config.model_type = 'jev'
         with self.assertRaises(RunError):
             prepare_resume(config, jobs, [config.output_dir])
         self.assertEqual(processing_signature(config)['preprocessing'], 'raw-table-v1')
 
+    def test_capped_run_saves_stratified_indices_and_checks_resume_sampling(self):
+        config = Config(model_type='llm', max_rows=2, concurrency=1, cache_dir=self.tmp.name + '/cache',
+                        output_dir=self.tmp.name + '/run')
+        jobs = discover(Selection(problem_types=['binary'], max_datasets=1, splits=['r0f0']),
+                        fixture_collection())
+        X = pd.DataFrame({'signal': range(10)}, index=range(50, 60))
+        y = pd.Series([0] * 9 + [1], index=X.index)
+        task = NS(problem_type='binary', eval_metric='log_loss',
+                  get_train_test_split=lambda **kw: (X, y, X, y),
+                  get_validation_metadata=lambda: NS(get_target_name=lambda: 'target'))
+        with patch.dict('sys.modules', {'autogluon.core.metrics': NS(get_metric=lambda *a, **kw: None)}):
+            root, summary = run(config, jobs, self.backend, task_loader=lambda job: task)
+        self.assertEqual(summary['status'], 'complete')
+        predictions = json.loads(next(root.rglob('predictions.json')).read_text())
+        self.assertEqual(len(predictions['index']), 2)
+        self.assertIn(59, predictions['index'])
+        metadata_path = root / 'metadata.json'
+        metadata = json.loads(metadata_path.read_text())
+        self.assertEqual(metadata.pop('row_sampling'), {'method': 'stratified-v1', 'seed': 0})
+        metadata_path.write_text(json.dumps(metadata))
+        with self.assertRaisesRegex(RunError, 'row sampling differs'):
+            prepare_resume(config, jobs, [root])
+
+    def test_failure_limit_leaves_unsubmitted_rows_and_resumes_with_cache(self):
+        progress = []
+        config = Config(model_type='llm', concurrency=1, cache_dir=self.tmp.name + '/cache',
+                        output_dir=self.tmp.name + '/run', row_progress_seconds=0.01,
+                        max_consecutive_row_failures=2)
+        jobs = discover(Selection(problem_types=['binary'], splits=['r0f0']), fixture_collection())
+        X = pd.DataFrame({'signal': range(5)})
+        y = pd.Series([0, 0, 0, 0, 1])
+        task = NS(problem_type='binary', eval_metric='log_loss',
+                  get_train_test_split=lambda **kw: (X, y, X, y),
+                  get_validation_metadata=lambda: NS(get_target_name=lambda: 'target'))
+
+        def predict(request):
+            signal = json.loads(request['messages'][1]['content'])['features']['signal']
+            if signal == 0:
+                time.sleep(0.03)
+            return {'choice': 'class_0' if signal == 0 else 'invalid'}
+
+        with patch.object(self.backend, 'predict', side_effect=predict) as pending:
+            root, summary = run(config, jobs, self.backend, task_loader=lambda job: task,
+                                progress=lambda i, total, job, state: progress.append(state))
+        self.assertEqual(pending.call_count, 3)
+        self.assertEqual(summary['status'], 'incomplete')
+        incomplete = summary['incomplete'][0]
+        self.assertEqual((incomplete['successful_rows'], incomplete['failed_rows'], incomplete['unattempted_rows']),
+                         (1, 2, 2))
+        self.assertTrue(any('rows ' in state and 'cache hits' in state and 'ETA' in state for state in progress))
+        self.assertEqual(list(root.rglob('result.json')), [])
+        _, resumed = run(config, jobs, self.backend, task_loader=lambda job: task, resume=True)
+        self.assertEqual(resumed['status'], 'complete')
+        self.assertEqual(len(self.backend.calls), 4)
+
 
 class LLMTransportTests(unittest.TestCase):
+    def test_truncation_retry_and_failed_row_diagnostics(self):
+        try:
+            import httpx
+            from openai import OpenAI
+        except ImportError:
+            self.skipTest('Install the llm extra for SDK transport checks')
+        seen = []
+
+        def transport(request):
+            body = json.loads(request.content)
+            cap = body['max_completion_tokens']
+            signal = json.loads(body['messages'][1]['content'])['features']['signal']
+            seen.append((signal, cap))
+            reason = 'length' if signal == 2 and cap == 32 else 'stop'
+            message = {'role': 'assistant', 'content': '{"choice":"class_0"}'}
+            if signal == 3:
+                message = {'role': 'assistant', 'content': None, 'refusal': 'Refused. Key: super-secret'}
+            return httpx.Response(200, headers={'x-request-id': f'req-{len(seen)}'}, json={
+                'id': 'chat-id', 'object': 'chat.completion', 'created': 0, 'model': 'snapshot',
+                'choices': [{'index': 0, 'message': message, 'finish_reason': reason}],
+                'usage': {'prompt_tokens': 4, 'completion_tokens': 3, 'total_tokens': 7,
+                          'completion_tokens_details': {'reasoning_tokens': 3}}})
+
+        settings = APIConfig(endpoint='https://example.test/v1', model='alias',
+                             options={'max_completion_tokens': 32}, truncation_retry_tokens=128)
+        with patch.dict(os.environ, {'CUSTOM_LLM_KEY': 'super-secret'}):
+            backend = LLMBackend(settings, 'CUSTOM_LLM_KEY')
+        backend.client.close()
+        backend.client = OpenAI(base_url=settings.endpoint, api_key='super-secret',
+                                http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+        self.addCleanup(backend.close)
+        backend.resolve()
+        X = pd.DataFrame({'signal': [2, 3]})
+        with tempfile.TemporaryDirectory() as tmp:
+            model = LLMClassifier(backend, cache_dir=tmp, concurrency=1).fit(X, ['a', 'b'])
+            result = model.predict_result(X)
+            self.assertEqual(seen, [(0, 32), (2, 32), (2, 128), (3, 32)])
+            self.assertEqual(result.predictions, ['a', None])
+            self.assertEqual(result.statistics['prediction_requests'], 3)
+            self.assertEqual(result.statistics['tokens']['reasoning_tokens'], 9)
+            self.assertEqual(result.records[0]['attempts'][0]['finish_reason'], 'length')
+            failed = result.failures[0]['response']
+            self.assertEqual((failed['request_id'], failed['finish_reason']), ('req-4', 'stop'))
+            self.assertEqual(failed['usage']['reasoning_tokens'], 3)
+            self.assertEqual(failed['refusal'], 'Refused. Key: [REDACTED]')
+            self.assertEqual(model.predict_result(X).statistics['prediction_requests'], 1)
+
+    def test_responses_wire_fields_and_local_json_mode(self):
+        try:
+            import httpx
+            from openai import OpenAI
+        except ImportError:
+            self.skipTest('Install the llm extra for SDK transport checks')
+        from jev_tabular.backends import create_backend
+
+        def transport(request):
+            body = json.loads(request.content)
+            self.assertEqual(request.url.path, '/v1/responses')
+            self.assertEqual(body['reasoning'], {'effort': 'low'})
+            self.assertEqual(body['max_output_tokens'], 128)
+            self.assertEqual(body['text']['format'], {'type': 'json_object'})
+            self.assertFalse(body['store'])
+            return httpx.Response(200, json={'id': 'resp-test', 'model': 'local-model', 'status': 'completed',
+                'output': [{'type': 'message', 'role': 'assistant', 'content': [
+                    {'type': 'output_text', 'text': '{"choice":"class_1"}'}]}],
+                'usage': {'input_tokens': 4, 'output_tokens': 1, 'total_tokens': 5,
+                          'input_tokens_details': {'cached_tokens': 2},
+                          'output_tokens_details': {'reasoning_tokens': 0}}})
+
+        with patch.dict(os.environ, {}, clear=True):
+            config = Config(model_type='llm', api=APIConfig(
+                endpoint='http://127.0.0.1:8000/v1', deployment='local', protocol='responses',
+                model='local-model', response_format='json_object',
+                options={'reasoning_effort': 'low', 'max_completion_tokens': 128}))
+            self.assertEqual(config.credential_env, 'LOCAL_LLM_API_KEY')
+            backend = create_backend(config)
+        backend.client.close()
+        backend.client = OpenAI(base_url=config.api.endpoint, api_key='local',
+                                http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+        self.addCleanup(backend.close)
+        self.assertEqual(backend.check()['usage']['cached_input_tokens'], 2)
+        X = pd.DataFrame({'signal': ['界' * 128, 'x']})
+        model = LLMClassifier(backend).fit(X, ['a', 'b'])
+        request = model.request(X.iloc[0])
+        utf8_bytes = len(json.dumps(request, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        backend.max_input_tokens = math.ceil(utf8_bytes / 4)
+        self.assertEqual(backend.predict(request)['choice'], 'class_1')
+        backend.max_input_tokens -= 1
+        with self.assertRaisesRegex(ValueError, 'exceeds max_input_tokens'):
+            backend.predict(request)
+
     def test_real_sdk_retry_parsing_and_safe_errors(self):
         try:
             import httpx
             from openai import OpenAI
         except ImportError:
             self.skipTest('Install the llm extra for SDK transport checks')
-        import os
-
-        from jev_tabular.backends.llm import LLMBackend
-        from jev_tabular.errors import BackendError, error_details
         attempts = []
+        returned_model = 'concrete-returned-model'
 
         def transport(request):
             attempts.append(json.loads(request.content))
@@ -149,14 +374,18 @@ class LLMTransportTests(unittest.TestCase):
                 return httpx.Response(429, json={'error': {'message': 'retry'}})
             return httpx.Response(200, json={
                 'id': 'test-request', 'object': 'chat.completion', 'created': 0,
-                'model': 'concrete-returned-model',
-                'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': ' class_1 \n'},
-                             'finish_reason': 'stop'}],
-                'usage': {'prompt_tokens': 4, 'completion_tokens': 2, 'total_tokens': 6}})
+                'model': returned_model,
+                'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': json.dumps({
+                    'choice': 'class_1', 'ranked_classes': ['class_1', 'class_0'],
+                    'class_scores': {'class_0': 118, 'class_1': 91}})}, 'finish_reason': 'stop'}],
+                'usage': {'prompt_tokens': 4, 'completion_tokens': 2, 'total_tokens': 6,
+                          'completion_tokens_details': {'reasoning_tokens': 1},
+                          'prompt_tokens_details': {'cached_tokens': 2}}})
 
+        options = {'reasoning_effort': 'low', 'max_completion_tokens': 2048, 'service_tier': 'default'}
         with patch.dict(os.environ, {'CUSTOM_LLM_KEY': 'super-secret'}):
             backend = LLMBackend(APIConfig(endpoint='https://example.test/v1',
-                                           model='alias', retries=1), 'CUSTOM_LLM_KEY')
+                                           model='alias', retries=1, options=options), 'CUSTOM_LLM_KEY')
         self.assertEqual(backend.client.max_retries, 1)
         backend.client.close()
         backend.client = OpenAI(base_url='https://example.test/v1', api_key='super-secret',
@@ -165,21 +394,119 @@ class LLMTransportTests(unittest.TestCase):
         self.addCleanup(backend.close)
         response = backend.check()
         self.assertEqual(response['choice'], 'class_1')
-        self.assertEqual(response['usage'], {'input_tokens': 4, 'output_tokens': 2})
+        self.assertEqual(response['ranked_classes'], ['class_1', 'class_0'])
+        self.assertEqual(response['class_scores'], {'class_0': None, 'class_1': 91})
+        self.assertEqual(response['usage'], {'input_tokens': 4, 'output_tokens': 2,
+                                             'reasoning_tokens': 1, 'cached_input_tokens': 2})
+        self.assertEqual(backend.resolve(), response)
         self.assertEqual(len(attempts), 2)
-        self.assertEqual(backend.identity['model'], 'alias')
-        self.assertEqual(response['model'], 'concrete-returned-model')
-        self.assertNotIn('temperature', attempts[0])
-        self.assertNotIn('response_format', attempts[0])
+        self.assertEqual(backend.identity['requested_model'], 'alias')
+        self.assertEqual(backend.identity['model'], 'concrete-returned-model')
+        self.assertEqual({key: attempts[0][key] for key in options}, options)
+        self.assertTrue(attempts[0]['response_format']['json_schema']['strict'])
+        for key in ('temperature', 'top_p', 'logprobs', 'top_logprobs'):
+            self.assertNotIn(key, attempts[0])
+        cache = PredictionCache('unused')
+        low = cache.path(attempts[0], backend.identity)
+        backend.settings.options = {**options, 'reasoning_effort': 'high'}
+        self.assertNotEqual(low, cache.path(attempts[0], backend.identity))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            X = pd.DataFrame({'signal': [0, 1]})
+            processor = LLMClassifier(backend, cache_dir=tmp).fit(X, ['off', 'on'])
+            result = processor.predict_result(X)
+            cached = PredictionCache(tmp).get(processor.request(X.iloc[0]), backend.identity)
+            self.assertEqual(cached['raw_auxiliary']['class_scores']['class_0'], 118)
+            self.assertNotIn('raw_auxiliary', result.records[0])
+            self.assertEqual([item['model'] for item in attempts], ['alias'] * 2 + [returned_model] * 2)
+            self.assertEqual(result.statistics['tokens']['reasoning_tokens'], 2)
+            self.assertEqual(result.statistics['tokens']['cached_input_tokens'], 4)
+            returned_model = 'changed-model'
+            with self.assertRaisesRegex(BackendError, 'model changed') as caught:
+                backend.predict(processor.request(X.iloc[0]))
+            self.assertTrue(blocks_run(caught.exception))
+
         backend.client.close()
-        backend.client = OpenAI(base_url='https://example.test/v1', api_key='super-secret',
-                                max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(
-                                    lambda request: httpx.Response(401, json={'error': {
-                                        'message': 'super-secret'}}))))
-        with self.assertRaises(BackendError) as caught:
-            backend.check()
-        self.assertEqual(caught.exception.status, 401)
-        self.assertNotIn('super-secret', json.dumps(error_details(caught.exception)))
+        for status in (400, 401, 404):
+            with self.subTest(status=status):
+                backend.resolution_record = None
+                with OpenAI(base_url='https://example.test/v1', api_key='super-secret', max_retries=0,
+                            http_client=httpx.Client(transport=httpx.MockTransport(
+                                lambda request, status=status: httpx.Response(status, json={'error': {
+                                    'message': 'Unsupported setting from key super-secret',
+                                    'code': 'unsupported_value', 'param': 'reasoning_effort',
+                                    'raw_request': 'private payload'}})))) as client:
+                    backend.client = client
+                    with self.assertRaises(BackendError) as caught:
+                        backend.check()
+                    self.assertEqual(caught.exception.status, status)
+                    self.assertTrue(blocks_run(caught.exception))
+                    details = error_details(caught.exception)
+                    self.assertEqual(details['code'], 'unsupported_value')
+                    self.assertIn('Unsupported setting', details['message'])
+                    self.assertNotIn('super-secret', json.dumps(details))
+                    self.assertNotIn('private payload', json.dumps(details))
+
+    @unittest.skipUnless(installed('openai'), 'Install the llm extra for SDK transport checks')
+    def test_proxy_can_send_alias_and_still_check_the_snapshot(self):
+        settings = APIConfig(endpoint='https://example.test/v1', model='proxy-alias', pin_model_snapshot=False)
+        with patch.dict(os.environ, {'CUSTOM_LLM_KEY': 'fixture-key'}):
+            backend = LLMBackend(settings, 'CUSTOM_LLM_KEY')
+        self.addCleanup(backend.close)
+        response = ({'model': 'resolved-snapshot'}, '{"choice":"class_0"}')
+        with patch.object(backend, '_chat', return_value=response) as chat:
+            backend.resolve(model='resolved-snapshot')
+            X = pd.DataFrame({'signal': [0, 1]})
+            processor = LLMClassifier(backend).fit(X, ['off', 'on'])
+            request = processor.request(X.iloc[0])
+            self.assertEqual(backend.predict(request)['choice'], 'class_0')
+            self.assertEqual(backend.identity['model'], 'resolved-snapshot')
+            self.assertEqual([call.args[0] for call in chat.call_args_list], ['proxy-alias'] * 2)
+            chat.return_value = ({'model': 'different-snapshot'}, response[1])
+            with self.assertRaisesRegex(BackendError, 'model changed'):
+                backend.predict(request)
+
+    def test_smoke_settings_and_model_specific_effort_validation(self):
+        config = load_config('configs/llm-smoke.yaml')
+        self.assertEqual(config.api.options['reasoning_effort'], 'low')
+        self.assertEqual(config.cache_dir, 'cache/llm/gpt-6.2-astra-low')
+        for effort in ('none', 'minimal'):
+            with self.subTest(effort=effort), self.assertRaisesRegex(ValueError, 'low or higher'):
+                Config(model_type='llm', api=APIConfig(endpoint=config.api.endpoint,
+                       model=config.api.model, options={'reasoning_effort': effort}))
+
+    @unittest.skipUnless(installed('tabarena'), 'Install tabarena extra for pinned metadata')
+    def test_core_roster_matches_pinned_metadata(self):
+        from collections import Counter
+
+        config = load_config('configs/llm-subset-23.yaml')
+        jobs = discover(config.selection)
+        self.assertEqual(Counter(job.problem_type for job in jobs),
+                         {'binary': 10, 'multiclass': 6, 'regression': 7})
+        self.assertEqual({job.split for job in jobs}, {'r0f0'})
+        self.assertEqual(len(discover(replace(config.selection, splits=[]))), 396)
+        self.assertEqual(config.api.model, 'gpt-6.2-astra')
+        self.assertEqual(config.api.options, {'reasoning_effort': 'low', 'max_completion_tokens': 2048})
+        self.assertEqual(config.api.truncation_retry_tokens, 8192)
+        self.assertEqual(processing_signature(config)['processing'], 'llm-structured-v3')
+
+    def test_regression_schema_and_numeric_validation(self):
+        X = pd.DataFrame({'signal': [0, 1]})
+        processor = LLMRegressor(FakeLLM()).fit(X, [-2, 1])
+        request = processor.request(X.iloc[0])
+        schema = request['response_format']['json_schema']['schema']
+        self.assertEqual(list(schema['properties']), ['value', 'lower_bound', 'upper_bound'])
+        self.assertEqual(list(schema['properties'].values()), [{'type': 'number'}] * 3)
+        context = json.loads(request['messages'][1]['content'])
+        self.assertEqual(context['training_target_range'], [-2, 1])
+        self.assertEqual(context['regression_policy']['version'], 'llm-regression-json-v3')
+        self.assertEqual(context['regression_policy']['interval_level'], 0.8)
+        self.assertNotIn('jev_mapping', context['regression_policy'])
+        self.assertEqual(list(context)[-1], 'features')
+        self.assertEqual(processor.parse({'value': 1000.5}), 1000.5)
+        for value in (True, None, float('inf'), float('nan'), 10 ** 400, '1000.5'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                processor.parse({'value': value})
 
     def test_llm_dry_run_and_config_need_no_client_or_key(self):
         import contextlib
@@ -191,10 +518,12 @@ class LLMTransportTests(unittest.TestCase):
             config.write_text('model_type: llm\ncredential_env: CUSTOM_TEST_KEY\n'
                               'api: {endpoint: https://example.test/v1, model: test-model}\n')
             with (patch('jev_tabular.backends.create_backend', side_effect=AssertionError('Network')),
-                  patch('jev_tabular.tasks.discover', return_value=[]),
+                  patch('jev_tabular.tasks.discover', return_value=discover(Selection(), fixture_collection())),
                   contextlib.redirect_stdout(io.StringIO()) as output):
-                self.assertEqual(main(['run', '--config', str(config), '--dry-run']), 0)
-            self.assertEqual(json.loads(output.getvalue())['model_resolution_requests'], 0)
+                self.assertEqual(main(['run', '--config', str(config), '--dry-run', '--max-rows', '1']), 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report['model_resolution_requests'], 1)
+            self.assertEqual(report['prediction_rows_upper_bound'], len(report['jobs']))
 
     def test_shared_feature_preparation_matches_jev(self):
         from jev_tabular.backends.jev.classifier import JevClassifier

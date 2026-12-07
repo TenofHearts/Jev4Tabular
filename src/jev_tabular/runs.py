@@ -2,10 +2,12 @@
 import csv
 import io
 import json
+from collections import deque
 from pathlib import Path
 from urllib.parse import quote
 
-from .backends import processing_signature
+from .backends import processing_signature, regression_policy
+from .data import ROW_SAMPLING
 from .storage import canonical
 from .tasks import TABARENA_REVISION
 
@@ -19,11 +21,11 @@ def job_directory(root, job):
 
 
 def resume_directories(paths):
-    pending = [Path(p) for p in paths]
+    pending = deque(Path(p) for p in paths)
     seen = set()
     result = []
     while pending:
-        root = pending.pop(0)
+        root = pending.popleft()
         if root.resolve() in seen:
             continue
         seen.add(root.resolve())
@@ -37,14 +39,17 @@ def resume_directories(paths):
 
 
 def completed_results(paths):
+    """Use the first completed result, visiting direct sources before their ancestors."""
     results = {}
     for directory in resume_directories(paths):
         root = Path(directory)
-        if not root.is_dir():
-            raise RunError(f'Resume directory does not exist: {root}')
         for marker in sorted(root.rglob('result.json')):
             result = json.loads(marker.read_text())
             if result.get('status') != 'complete':
+                continue
+            job = result['job']
+            key = (str(job['task_id']), job['dataset'], job['split'])
+            if key in results:
                 continue
             if not all((marker.parent / name).is_file() for name in ('predictions.json', 'requests.json')):
                 raise RunError(f'Completed job has missing artifacts: {marker.parent}')
@@ -53,8 +58,6 @@ def completed_results(paths):
             if metadata_path is None:
                 raise RunError(f'Completed job has no run metadata: {marker}')
             metadata = json.loads(metadata_path.read_text())
-            job = result['job']
-            key = (str(job['task_id']), job['dataset'], job['split'])
             results[key] = (marker, result, metadata)
     return results
 
@@ -65,11 +68,14 @@ def prepare_resume(config, jobs, paths):
     matched = {key: record for key, record in completed_results(paths).items() if key in selected}
     versions = set()
     for key, (marker, result, metadata) in matched.items():
-        if selected[key].problem_type == "regression":
-            from .regression import REGRESSION_POLICY
-            if metadata.get("regression_policy") != REGRESSION_POLICY:
-                raise RunError(f"Resume regression policy differs: {marker}")
+        if (selected[key].problem_type == "regression"
+                and metadata.get("regression_policy") != regression_policy(config)):
+            raise RunError(f"Resume regression policy differs: {marker}")
         previous = metadata['configuration']
+        if previous.get('max_rows') != config.max_rows:
+            raise RunError(f'Resume row cap differs: {marker}')
+        if config.max_rows is not None and metadata.get('row_sampling') != ROW_SAMPLING:
+            raise RunError(f'Resume row sampling differs: {marker}')
         if previous.get('model_type', 'jev') != config.model_type:
             raise RunError(f'Resume model type differs: {marker}')
         signature = metadata.get('processing_signature')
@@ -80,7 +86,7 @@ def prepare_resume(config, jobs, paths):
         model = metadata['model_identity']['model']
         if (previous['api']['endpoint'] != config.api.endpoint
                 or metadata.get('tabarena_revision') != TABARENA_REVISION
-                or metadata.get('protocol') != 'zero-shot-v1'
+                or metadata.get('protocol') != config.experiment_protocol
                 or (config.api.model not in {model, previous['api']['model']}
                     and not (config.model_type == 'jev' and config.api.model in {'jev', 'jev-latest'}))):
             raise RunError(f'Resume model, endpoint or protocol differs: {marker}')
@@ -95,7 +101,7 @@ def prepare_resume(config, jobs, paths):
         versions.add(model)
     if len(versions) > 1:
         raise RunError('Resume sources contain different resolved models; choose one run')
-    if versions:
+    if versions and config.model_type != 'llm':
         config.api.model = versions.pop()
     return matched
 
@@ -103,15 +109,23 @@ def prepare_resume(config, jobs, paths):
 def write_results(root, completed):
     """A single table for all completed jobs, including reused results."""
     stream = io.StringIO()
-    fields = ['dataset', 'split', 'problem_type', 'metric', 'score', 'error',
-              'accuracy', 'prediction_requests', 'cache_hits', 'total_seconds', 'result_path']
+    metric_fields = ['metric', 'score', 'error', 'accuracy', 'mcc', 'adjusted_balanced_accuracy',
+                     'macro_f1', 'macro_mrr', 'adjusted_macro_mrr', 'ranking_valid_rate',
+                     'nrmse', 'nmae', 'spearman_rho', 'interval_coverage', 'normalized_interval_width',
+                     'interval_valid_rate']
+    extra_metrics = sorted({key for _, result in completed for key in result['metrics']} - set(metric_fields))
+    statistics = ['evaluated_rows', 'prediction_requests', 'cache_hits', 'total_seconds']
+    token_fields = ['input_tokens', 'output_tokens', 'reasoning_tokens', 'cached_input_tokens']
+    fields = ['dataset', 'split', 'problem_type', *metric_fields, *extra_metrics,
+              *statistics, *token_fields, 'result_path']
     writer = csv.DictWriter(stream, fieldnames=fields)
     writer.writeheader()
     for path, result in completed:
         job = result['job']
         writer.writerow({**{k: job[k] for k in ('dataset', 'split', 'problem_type')},
                          **result['metrics'],
-                         **{k: result.get(k, '') for k in ('prediction_requests', 'cache_hits', 'total_seconds')},
+                         **{k: result.get(k, '') for k in statistics},
+                         **{k: result.get('tokens', {}).get(k, '') for k in token_fields},
                          'result_path': str(path)})
     # Replace atomically so readers never observe half a report.
     from .storage import atomic_text

@@ -16,6 +16,7 @@ def main(argv=None):
     parser.add_argument("--config", default="configs/smoke.yaml")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--batch-size", type=int, help="Rows per HTTP request (default: YAML batch_size, 50)")
+    parser.add_argument("--max-rows", type=int, help="Evaluate at most this many test rows per split")
     parser.add_argument("--output-dir", help="Run directory (overrides YAML)")
     parser.add_argument("--cache-dir", help="Prediction cache directory (overrides YAML)")
     parser.add_argument("--concurrency", type=int, help="Maximum requests in flight (overrides YAML)")
@@ -23,6 +24,9 @@ def main(argv=None):
     parser.add_argument("--max-question-tokens", type=int, help="Estimated per-question token budget")
     parser.add_argument("--timeout", type=float, help="API timeout in seconds (overrides YAML)")
     parser.add_argument("--retries", type=int, help="API retry count (overrides YAML)")
+    parser.add_argument("--row-progress-seconds", type=float, help="Seconds between LLM split updates")
+    parser.add_argument("--max-consecutive-row-failures", type=int,
+                        help="Stop submitting LLM rows after this many consecutive uncached failures")
     parser.add_argument("--resume", nargs="?", const="", action="append", metavar="RUN_DIR",
                         help="Resume the output directory; optionally also reuse a previous run")
     args = parser.parse_args(argv)
@@ -31,10 +35,13 @@ def main(argv=None):
     backend = None
     from .runs import RunError
     try:
-        config = load_config(args.config)
+        try:
+            config = load_config(args.config)
+        except ValueError as error:
+            raise RunError(f"Invalid configuration: {error}") from None
         overrides = {name: getattr(args, name) for name in (
             "batch_size", "concurrency", "max_input_tokens", "max_question_tokens",
-            "cache_dir", "output_dir",
+            "cache_dir", "output_dir", "max_rows", "row_progress_seconds", "max_consecutive_row_failures",
         ) if getattr(args, name) is not None}
         api_overrides = {name: getattr(args, name) for name in ("timeout", "retries")
                          if getattr(args, name) is not None}
@@ -73,13 +80,15 @@ def main(argv=None):
             resume_paths = [path for path in (args.resume or []) if path]
             sources = list(resume_paths)
             if args.resume is not None and Path(config.output_dir).exists():
-                sources.append(config.output_dir)
+                sources.insert(0, config.output_dir)
             reused = prepare_resume(config, jobs, sources) if sources else {}
             if (args.command == "run" and args.resume is None and Path(config.output_dir).exists()
                     and any(Path(config.output_dir).rglob("metadata.json"))):
                 raise RunError("Output already contains a run; use --resume or --output-dir")
             pending = [j for j in jobs if (str(j.task_id), j.dataset, j.split) not in reused]
             if args.command == "list-tasks" or args.dry_run:
+                estimated_rows = [min(j.test_rows, config.max_rows) if config.max_rows else j.test_rows
+                                  for j in pending]
                 print(json.dumps({"jobs": [j.public() for j in jobs],
                                   "output": config.output_dir, "model": config.api.model,
                                   "completed_jobs_reused": len(reused), "pending_jobs": len(pending),
@@ -87,18 +96,24 @@ def main(argv=None):
                                   "max_input_tokens": config.max_input_tokens,
                                   "max_question_tokens": config.max_question_tokens,
                                   "estimate_note": "Token-sized batches may require more calls; excludes retries and context-error splits",
-                                  "prediction_rows_upper_bound": sum(j.test_rows for j in pending),
-                                  "prediction_requests_at_batch_cap": sum(math.ceil(j.test_rows / config.batch_size)
-                                                                          for j in pending),
-                                  "model_resolution_requests": 0 if config.model_type == "llm" else 1,
+                                  "max_rows": config.max_rows,
+                                  "prediction_rows_upper_bound": sum(estimated_rows),
+                                  "prediction_requests_at_batch_cap": sum(math.ceil(n / config.batch_size)
+                                                                          for n in estimated_rows),
+                                  "model_resolution_requests": int(bool(pending)),
                                   "cache_discount": "unknown until requests are serialized"}, indent=2))
             else:
                 from .backends import create_backend
                 from .runner import run
                 print(f"Output: {config.output_dir}; {len(pending)} pending, {len(reused)} reused",
                       file=sys.stderr, flush=True)
-                backend = create_backend(config)
-                backend.resolve()
+                if pending:
+                    backend = create_backend(config)
+                    if reused and config.model_type == "llm":
+                        identity = next(iter(reused.values()))[2]["model_identity"]
+                        backend.resolve(model=identity["model"])
+                    else:
+                        backend.resolve()
                 root, summary = run(config, jobs, backend, resume=args.resume is not None,
                                     resume_paths=resume_paths,
                                     progress=lambda i, total, job, state: print(

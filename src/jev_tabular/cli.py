@@ -144,7 +144,8 @@ def main(argv=None):
         return 2
     except Exception as exc:  # noqa: BLE001 - CLI boundary redacts SDK errors.
         details = error_details(exc)
-        print(f"{details['error_type']}: {details['message']}", file=sys.stderr)
+        location = f" at {details['location']}" if details.get("location") else ""
+        print(f"{details['error_type']}{location}: {details['message']}", file=sys.stderr)
         return 1
     finally:
         if backend is not None:

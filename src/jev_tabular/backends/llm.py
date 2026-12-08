@@ -340,14 +340,21 @@ class LLMBackend:
     def _chat(self, model, options, messages, wire_format):
         result = self.client.chat.completions.create(
             model=model, messages=messages, response_format=wire_format, **options)
+        if not hasattr(result, 'choices'):
+            preview = f': {self._redact(result)[:200]}' if isinstance(result, str) else ''
+            raise PredictionValidationError(
+                f'LLM endpoint returned an unexpected {type(result).__name__} response without choices{preview}')
         response = self._response_metadata(result, 'prompt', 'completion')
         if not result.choices:
             return {**response, 'output_error': 'LLM response has no choices'}, None
         choice = result.choices[0]
-        response['finish_reason'] = choice.finish_reason
-        if choice.message.refusal:
-            response['refusal'] = self._redact(choice.message.refusal)
-        return response, choice.message.content
+        response['finish_reason'] = getattr(choice, 'finish_reason', None)
+        message = getattr(choice, 'message', None)
+        if message is None:
+            return {**response, 'output_error': 'LLM response choice has no message'}, None
+        if getattr(message, 'refusal', None):
+            response['refusal'] = self._redact(message.refusal)
+        return response, getattr(message, 'content', None)
 
     def _responses(self, model, options, messages, wire_format):
         options = dict(options)
@@ -358,29 +365,34 @@ class LLMBackend:
         schema = wire_format.get('json_schema', {})
         result = self.client.responses.create(model=model, input=messages, store=False,
                                               text={'format': {'type': wire_format['type'], **schema}}, **options)
+        if not hasattr(result, 'output'):
+            preview = f': {self._redact(result)[:200]}' if isinstance(result, str) else ''
+            raise PredictionValidationError(
+                f'LLM endpoint returned an unexpected {type(result).__name__} response without output{preview}')
         response = self._response_metadata(result, 'input', 'output')
-        reason = getattr(result.incomplete_details, 'reason', None)
-        response['finish_reason'] = 'length' if reason == 'max_output_tokens' else reason or result.status
-        if result.status not in {'completed', 'incomplete'}:
+        reason = getattr(getattr(result, 'incomplete_details', None), 'reason', None)
+        response['finish_reason'] = 'length' if reason == 'max_output_tokens' else reason or getattr(result, 'status', None)
+        if getattr(result, 'status', None) not in {'completed', 'incomplete'}:
             response['output_error'] = 'Responses API did not complete the prediction'
-        for item in result.output:
-            if item.type == 'message':
-                for part in item.content:
-                    if part.type == 'refusal':
+        for item in result.output or ():
+            if getattr(item, 'type', None) == 'message':
+                for part in getattr(item, 'content', None) or ():
+                    if getattr(part, 'type', None) == 'refusal':
                         response['refusal'] = self._redact(part.refusal)
-        return response, result.output_text
+        return response, getattr(result, 'output_text', None)
 
     @staticmethod
     def _response_metadata(result, input_name, output_name):
-        usage = result.usage
-        tokens = {'input_tokens': getattr(usage, f'{input_name}_tokens', 0),
-                  'output_tokens': getattr(usage, f'{output_name}_tokens', 0)}
+        usage = getattr(result, 'usage', None)
+        tokens = {'input_tokens': getattr(usage, f'{input_name}_tokens', 0) or 0,
+                  'output_tokens': getattr(usage, f'{output_name}_tokens', 0) or 0}
         for name, prefix, field in (('reasoning_tokens', output_name, 'reasoning_tokens'),
                                     ('cached_input_tokens', input_name, 'cached_tokens')):
             count = getattr(getattr(usage, f'{prefix}_tokens_details', None), field, None)
             if count is not None:
                 tokens[name] = count
-        return {'model': result.model, 'request_id': getattr(result, '_request_id', None) or result.id,
+        return {'model': getattr(result, 'model', None),
+                'request_id': getattr(result, '_request_id', None) or getattr(result, 'id', None),
                 'usage': tokens}
 
     def close(self):

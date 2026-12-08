@@ -366,15 +366,15 @@ available in YAML as `row_progress_seconds` and `max_consecutive_row_failures`.
 
 ## LLM benchmark subset and comparison
 
-`configs/llm-subset-23.yaml` selects the 23 core datasets on `r0f0`. Remove
+`configs/llm-gpt-6-astra-subset-23.yaml` (and `configs/llm-claude-opus-5-5-subset-23.yaml`) select the 23 core datasets on `r0f0`. Remove
 `selection.splits` to schedule all 396 official splits. The smaller
 `configs/llm-subset.yaml` covers nine tasks. `--max-rows` samples test rows per
 split with seed 0, stratifying by class for classification and by empirical
 target quantiles for regression. The cap and sampling method are in run metadata.
 
 ```sh
-uv run jev-tabular run --config configs/llm-subset-23.yaml --max-rows 20 --dry-run
-uv run python scripts/compare_runs.py outputs/llm-subset-23 outputs/full > comparison.csv
+uv run jev-tabular run --config configs/llm-gpt-6-astra-subset-23.yaml --max-rows 20 --dry-run
+uv run python scripts/compare_runs.py outputs/llm-subset-23-gpt-6-astra outputs/full > comparison.csv
 ```
 
 The report includes completed splits with matching TabArena revisions and test

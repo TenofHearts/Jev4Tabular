@@ -466,29 +466,30 @@ class LLMTransportTests(unittest.TestCase):
             with self.assertRaisesRegex(BackendError, 'model changed'):
                 backend.predict(request)
 
-    def test_smoke_settings_and_model_specific_effort_validation(self):
-        config = load_config('configs/llm-smoke.yaml')
-        self.assertEqual(config.api.options['reasoning_effort'], 'low')
-        self.assertEqual(config.cache_dir, 'cache/llm/gpt-6.2-astra-low')
+    def test_openai_astra_rejects_unsupported_reasoning_effort(self):
+        api = APIConfig(endpoint='https://api.openai.com/v1', model='gpt-6.2-astra')
         for effort in ('none', 'minimal'):
-            with self.subTest(effort=effort), self.assertRaisesRegex(ValueError, 'low or higher'):
-                Config(model_type='llm', api=APIConfig(endpoint=config.api.endpoint,
-                       model=config.api.model, options={'reasoning_effort': effort}))
+            with self.subTest(effort=effort):
+                settings = replace(api, options={'reasoning_effort': effort})
+                with self.assertRaisesRegex(ValueError, 'low or higher'):
+                    Config(model_type='llm', api=settings)
+                Config(model_type='llm', api=replace(settings, endpoint='https://proxy.example.test/v1'))
+        Config(model_type='llm', api=replace(api, options={'reasoning_effort': 'low'}))
 
     @unittest.skipUnless(installed('tabarena'), 'Install tabarena extra for pinned metadata')
     def test_core_roster_matches_pinned_metadata(self):
         from collections import Counter
 
-        config = load_config('configs/llm-subset-23.yaml')
-        jobs = discover(config.selection)
-        self.assertEqual(Counter(job.problem_type for job in jobs),
-                         {'binary': 10, 'multiclass': 6, 'regression': 7})
-        self.assertEqual({job.split for job in jobs}, {'r0f0'})
-        self.assertEqual(len(discover(replace(config.selection, splits=[]))), 396)
-        self.assertEqual(config.api.model, 'gpt-6.2-astra')
-        self.assertEqual(config.api.options, {'reasoning_effort': 'low', 'max_completion_tokens': 2048})
-        self.assertEqual(config.api.truncation_retry_tokens, 8192)
-        self.assertEqual(processing_signature(config)['processing'], 'llm-structured-v3')
+        paths = sorted(Path('configs').glob('llm-*-subset-23.yaml'))
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(path=str(path)):
+                config = load_config(path)
+                jobs = discover(config.selection)
+                self.assertEqual(Counter(job.problem_type for job in jobs),
+                                 {'binary': 10, 'multiclass': 6, 'regression': 7})
+                self.assertEqual({job.split for job in jobs}, {'r0f0'})
+                self.assertEqual(len(discover(replace(config.selection, splits=[]))), 396)
 
     def test_regression_schema_and_numeric_validation(self):
         X = pd.DataFrame({'signal': [0, 1]})

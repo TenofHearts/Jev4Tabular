@@ -526,6 +526,15 @@ class LLMTransportTests(unittest.TestCase):
             self.assertEqual(report['model_resolution_requests'], 1)
             self.assertEqual(report['prediction_rows_upper_bound'], len(report['jobs']))
 
+    def test_fenced_json_responses_are_parsed_without_changing_requests(self):
+        from jev_tabular.backends.llm import parse_json_object
+
+        self.assertEqual(parse_json_object('{"choice":"class_0"}'), {'choice': 'class_0'})
+        self.assertEqual(parse_json_object('```json\n{"choice":"class_1"}\n```'), {'choice': 'class_1'})
+        self.assertEqual(parse_json_object('Result:\n```json\n{"value": 42}\n```'), {'value': 42.0})
+        self.assertIsNone(parse_json_object('```json\n{"a":1}\n```\n```json\n{"b":2}\n```'))
+        self.assertIsNone(parse_json_object('plain prose'))
+
     def test_shared_feature_preparation_matches_jev(self):
         from jev_tabular.backends.jev.classifier import JevClassifier
         with tempfile.TemporaryDirectory() as tmp:

@@ -316,13 +316,12 @@ class LLMBackend:
             return {**response, 'output_error': 'LLM refused or filtered the prediction'}
         if 'output_error' in response:
             return response
-        try:
-            output = json.loads(content or '', parse_int=float)
-        except (ValueError, RecursionError):
-            output = None
+        output = parse_json_object(content)
         properties = schema['schema']['properties']
         if not isinstance(output, dict):
-            return {**response, 'output_error': 'LLM response did not match the prediction JSON schema'}
+            preview = self._redact(content)[:160]
+            suffix = f': {preview}' if preview else ''
+            return {**response, 'output_error': f'LLM response did not match the prediction JSON schema{suffix}'}
         if 'choice' in properties:
             choice = output.get('choice')
             class_ids = properties['choice']['enum']
@@ -432,6 +431,26 @@ class LLMRegressor(LLMClassifier):
         result = super().predict_result(X)
         result.details['regression_policy'] = LLM_REGRESSION_POLICY
         return result
+
+
+def parse_json_object(content):
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    if not text:
+        return None
+    candidates = [text]
+    fenced = re.findall(r'```(?:json)?\s*\n?(.*?)\n?\s*```', text, flags=re.IGNORECASE | re.DOTALL)
+    if len(fenced) == 1:
+        candidates.append(fenced[0].strip())
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate, parse_int=float)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
 
 
 def finite_number(value):

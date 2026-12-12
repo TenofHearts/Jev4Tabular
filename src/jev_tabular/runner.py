@@ -89,7 +89,13 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                 options = {"cache_dir": config.cache_dir, "concurrency": config.concurrency,
                            "instructions": config.instructions.get(job.dataset, ""),
                            "label_descriptions": config.label_descriptions.get(job.dataset, {})}
-                if config.model_type == 'llm':
+                if config.model_type == 'tree-agent':
+                    eval_metric = task.eval_metric
+                    options = {"agent": config.agent, "job_dir": directory,
+                                   "image": experiment["processing_signature"]["image"],
+                                   "progress": (lambda state, i=position, j=job: progress(i, len(jobs), j, state))
+                                   if progress else None}
+                elif config.model_type == 'llm':
                     options.update(**config.few_shot_options,
                                    row_progress_seconds=config.row_progress_seconds,
                                    max_consecutive_row_failures=config.max_consecutive_row_failures,

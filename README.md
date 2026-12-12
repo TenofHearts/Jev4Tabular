@@ -488,3 +488,51 @@ uv run --no-sync jev-tabular run \
   --cache-dir "cache/tfm/h2o-batch8-$trial" \
   --output-dir "outputs/tfm/h2o-batch8-$trial"
 ```
+
+## Tree modeling agent
+
+Each dataset split starts its own networkless training container with a fresh
+in-memory workspace. A successful submission ends the agent loop. The runner
+removes the training container before staging test features for a second,
+disposable evaluation container. Only the host sees test labels and API keys.
+Completed jobs can be reused with `--resume`. Failed jobs start from scratch.
+
+Use a local Linux Docker daemon, Python 3.12 and the LLM and TabArena extras.
+Review the configured OpenAI-compatible endpoint before setting
+`OPENAI_API_KEY`. The agent may send training samples and tool output to that
+endpoint. Original column names and labels may reveal the task even though the
+runner omits dataset names and OpenML identifiers.
+
+```sh
+uv sync --extra llm --extra tabarena
+docker build -f docker/tree-agent/Dockerfile -t jev-tree-agent:v1 .
+uv run --no-sync jev-tabular check-sandbox --config configs/tree-agent-smoke.yaml
+uv run --no-sync jev-tabular run --config configs/tree-agent-smoke.yaml
+uv run --no-sync jev-tabular run --config configs/tree-agent-subset-23.yaml --dry-run
+```
+
+Remove `--dry-run` to run Core-23. The default per-job training budget is
+40 turns and 600 seconds with 4 CPUs, 8 GiB RAM and 256 processes. Evaluation
+has a separate 180-second timeout. Set `agent.allow_python_tool: false` to
+hide Python and custom factories. A tool timeout ends the job. The runner
+records the image ID, agent settings, turn trace and container removal status.
+Rebuild after changing the runtime. Resume requires a matching image ID.
+
+The toolbox fits an ordinal encoder on each training fold. Use `ordinal` to
+preserve NaNs, `median` to impute them, or `auto` for family defaults.
+Rank blends weight probabilities by agreement on the class ordering within
+each row. Blends containing node edits reuse the fitted trees without a CV
+score. Stacking and CV require refitting, which changes node identities.
+
+Editable conversion supports standard numeric trees on this encoded matrix. Use
+a custom bundle for native categorical splits or specialized objectives. The
+agent can submit a saved handle or write `/work/submission/model.py` with
+`load_model(bundle_dir)` and a matching `manifest.json` as described in
+[the agent prompt](src/jev_tabular/backends/tree_agent/prompts.py).
+The host accepts bounded regular files and fixed-size numeric prediction streams.
+Treat saved submissions as untrusted code and never import or unpickle them on
+the host. Traces can contain training data.
+
+Run `JEV_DOCKER_TEST=1 uv run --no-sync pytest tests/test_tree_agent_*.py`
+for container checks, a two-job isolation and resume test, and a scripted
+diabetes run. This uses real Docker and TabArena data without an LLM request.

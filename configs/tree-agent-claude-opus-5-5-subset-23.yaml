@@ -1,0 +1,47 @@
+# Core 23-dataset tree-agent roster for Claude Opus 5.5 (lowest supported effort: low).
+model_type: tree-agent
+credential_env: OPENAI_API_KEY
+api:
+  endpoint: https://api.token-link.shop/v1
+  model: claude-opus-5-5
+  protocol: chat_completions
+  pin_model_snapshot: false
+  timeout: 120
+  retries: 8
+  options:
+    reasoning_effort: low
+    max_completion_tokens: 4096
+agent:
+  max_turns: 40
+  max_wall_seconds: 600
+selection:
+  problem_types: [binary, multiclass, regression]
+  splits: [r0f0]
+  datasets:
+    # Binary
+    - APSFailure
+    - Diabetes130US
+    - credit_card_clients_default
+    - in_vehicle_coupon_recommendation
+    - online_shoppers_intention
+    - E-CommereShippingData
+    - taiwanese_bankruptcy_prediction
+    - hazelnut-spread-contaminant-detection
+    - Marketing_Campaign
+    - diabetes
+    # Multiclass
+    - SDSS17
+    - students_dropout_and_academic_success
+    - splice
+    - MIC
+    - maternal_health_risk
+    - anneal
+    # Regression
+    - diamonds
+    - Food_Delivery_Time
+    - superconductivity
+    - houses
+    - Another-Dataset-on-used-Fiat-500
+    - airfoil_self_noise
+    - healthcare_insurance_expenses
+output_dir: outputs/tree-agent-subset-23-claude-opus-5-5

@@ -1,0 +1,3 @@
+**
+!docker/tree-agent/requirements.txt
+!src/jev_tabular/agent_runtime/*.py

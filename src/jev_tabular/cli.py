@@ -13,7 +13,7 @@ from .errors import PredictionValidationError, error_details
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run TabArena classification and regression experiments")
-    parser.add_argument("command", choices=["check-config", "check-api", "list-tasks", "run", "benchmark-batches"])
+    parser.add_argument("command", choices=["check-sandbox", "check-config", "check-api", "list-tasks", "run", "benchmark-batches"])
     parser.add_argument("--config", default="configs/smoke.yaml")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--batch-size", type=int, help="Rows per HTTP request (default: YAML batch_size, 50)")
@@ -56,7 +56,10 @@ def main(argv=None):
             config = replace(config, api=replace(config.api, **api_overrides), **overrides)
         except (ValueError, TypeError) as error:
             raise RunError(f"Invalid CLI configuration: {error}") from None
-        if args.command == "check-config":
+        if args.command == "check-sandbox":
+            from .backends.tree_agent.docker_sandbox import check_sandbox
+            print(json.dumps(check_sandbox(config.agent), indent=2))
+        elif args.command == "check-config":
             print(json.dumps({"configuration": config.redacted(),
                               "credential_present": bool(os.environ.get("TYPESAFE_API_KEY" if config.model_type == "jev" else config.credential_env))}, indent=2))
         elif args.command == "check-api":
@@ -92,6 +95,12 @@ def main(argv=None):
                 raise RunError("Output already contains a run; use --resume or --output-dir")
             pending = [j for j in jobs if (str(j.task_id), j.dataset, j.split) not in reused]
             if args.command == "list-tasks" or args.dry_run:
+                if config.model_type == "tree-agent":
+                    print(json.dumps({"jobs": [j.public() for j in jobs], "pending_jobs": len(pending),
+                                          "completed_jobs_reused": len(reused), "output": config.output_dir,
+                                          "model": config.api.model, "max_turns_per_job": config.agent.max_turns,
+                                          "max_wall_seconds_per_job": config.agent.max_wall_seconds}, indent=2))
+                    return 0
                 estimated_rows = [min(j.test_rows, config.max_rows) if config.max_rows else j.test_rows
                                   for j in pending]
                 print(json.dumps({"jobs": [j.public() for j in jobs],
@@ -114,7 +123,7 @@ def main(argv=None):
                       file=sys.stderr, flush=True)
                 if pending:
                     backend = create_backend(config)
-                    if reused and config.model_type == "llm":
+                    if reused and config.model_type in {"llm", "tree-agent"}:
                         identity = next(iter(reused.values()))[2]["model_identity"]
                         backend.resolve(model=identity["model"])
                     else:

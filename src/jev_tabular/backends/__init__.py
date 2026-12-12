@@ -1,5 +1,8 @@
 """Small backend factory; persistence and resume belong to the harness."""
 def create_backend(config):
+    if config.model_type == 'tree-agent':
+        from .tree_agent.client import AgentBackend
+        return AgentBackend(config.api, config.credential_env, max_input_tokens=config.max_input_tokens)
     if config.model_type == 'llm':
         from .llm import LLMBackend
         return LLMBackend(config.api, config.credential_env,
@@ -13,6 +16,9 @@ def create_backend(config):
 
 
 def create_model(config):
+    if config.model_type == 'tree-agent':
+        from .tree_agent.adapter import TreeAgentSystemModel
+        return TreeAgentSystemModel
     if config.model_type == 'llm':
         from .llm import LLMSystemModel
         return LLMSystemModel
@@ -21,6 +27,13 @@ def create_model(config):
 
 
 def processing_signature(config):
+    if config.model_type == 'tree-agent':
+        from dataclasses import asdict
+
+        from .tree_agent.docker_sandbox import image_id
+        return {'processing': config.experiment_protocol, 'image': image_id(config.agent.docker_image),
+                    'agent': asdict(config.agent), 'protocol': config.api.protocol, 'options': config.api.options,
+                    'pin': config.api.pin_model_snapshot, 'max_input_tokens': config.max_input_tokens}
     if config.model_type == 'llm':
         from .llm import processing_options
         signature = {'preprocessing': 'raw-table-v1', **processing_options(config.api)}
@@ -37,6 +50,8 @@ def processing_signature(config):
 
 
 def regression_policy(config):
+    if config.model_type == 'tree-agent':
+        return {'output': 'finite_float', 'version': 'tree-agent-v1'}
     if config.model_type == 'llm':
         from .llm import LLM_REGRESSION_POLICY
         return LLM_REGRESSION_POLICY
@@ -45,6 +60,8 @@ def regression_policy(config):
 
 
 def decision_policy(config):
+    if config.model_type == 'tree-agent':
+        return {'prediction': 'probability_argmax', 'request_layout': 'tree-agent-v1'}
     if config.model_type == 'llm':
         return {'prediction': 'class_choice', 'request_layout': 'llm-json-row-v2'}
     if config.model_type != 'jev':

@@ -38,12 +38,24 @@ def resume_directories(paths):
     return result
 
 
+def _completion_markers(root):
+    # Never descend into a job's submission, even if it contains a whole fake run.
+    # A resume source can identify a run or the directory containing several runs.
+    roots = [root] if (root / 'metadata.json').is_file() or (root / 'jobs').is_dir() else [
+        path.parent for path in sorted(root.glob('*/metadata.json'))
+    ]
+    for run in roots:
+        # Legacy runs used <run hash>/<job hash>/result.json.
+        pattern = 'jobs/*/*/result.json' if (run / 'jobs').is_dir() else '*/result.json'
+        yield from sorted(run.glob(pattern))
+
+
 def completed_results(paths):
     """Use the first completed result, visiting direct sources before their ancestors."""
     results = {}
     for directory in resume_directories(paths):
         root = Path(directory)
-        for marker in sorted(root.rglob('result.json')):
+        for marker in _completion_markers(root):
             result = json.loads(marker.read_text())
             if result.get('status') != 'complete':
                 continue
@@ -79,7 +91,7 @@ def prepare_resume(config, jobs, paths):
         if previous.get('model_type', 'jev') != config.model_type:
             raise RunError(f'Resume model type differs: {marker}')
         signature = metadata.get('processing_signature')
-        if signature is None and config.model_type == 'llm':
+        if signature is None and config.model_type in {'llm', 'tree-agent'}:
             raise RunError(f'Resume processing signature missing: {marker}')
         if signature is not None and signature != processing_signature(config):
             raise RunError(f'Resume processing signature differs: {marker}')
@@ -101,7 +113,7 @@ def prepare_resume(config, jobs, paths):
         versions.add(model)
     if len(versions) > 1:
         raise RunError('Resume sources contain different resolved models; choose one run')
-    if versions and config.model_type != 'llm':
+    if versions and config.model_type not in {'llm', 'tree-agent'}:
         config.api.model = versions.pop()
     return matched
 

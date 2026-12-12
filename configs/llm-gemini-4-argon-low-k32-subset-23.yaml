@@ -1,0 +1,53 @@
+# Core 23-dataset 32-shot (balanced-v1) roster for Gemini 4 Argon (low effort encoded in relay model ID).
+# Remove selection.splits to schedule all 396 official folds and repeats.
+model_type: llm
+credential_env: OPENAI_API_KEY
+api:
+  endpoint: https://api.token-link.shop/v1
+  model: gemini-4-argon-low
+  protocol: chat_completions
+  pin_model_snapshot: false
+  timeout: 120
+  retries: 8
+  truncation_retry_tokens: 8192
+  options:
+    max_completion_tokens: 2048
+concurrency: 8
+batch_size: 1
+few_shot_examples: 32
+few_shot_strategy: balanced-v1
+few_shot_seed: 0
+row_progress_seconds: 30
+max_consecutive_row_failures: 15
+selection:
+  problem_types: [binary, multiclass, regression]
+  splits: [r0f0]
+  datasets:
+    # Binary
+    - APSFailure
+    - Diabetes130US
+    - credit_card_clients_default
+    - in_vehicle_coupon_recommendation
+    - online_shoppers_intention
+    - E-CommereShippingData
+    - taiwanese_bankruptcy_prediction
+    - hazelnut-spread-contaminant-detection
+    - Marketing_Campaign
+    - diabetes
+    # Multiclass
+    - SDSS17
+    - students_dropout_and_academic_success
+    - splice
+    - MIC
+    - maternal_health_risk
+    - anneal
+    # Regression
+    - diamonds
+    - Food_Delivery_Time
+    - superconductivity
+    - houses
+    - Another-Dataset-on-used-Fiat-500
+    - airfoil_self_noise
+    - healthcare_insurance_expenses
+cache_dir: cache/llm/gemini-4-argon-low-k32
+output_dir: outputs/llm-subset-23-gemini-4-argon-low-k32

@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from .data import validate_few_shot_options
+
 LLM_OPTIONS = {"reasoning_effort", "max_completion_tokens", "max_tokens", "service_tier",
                "temperature", "top_p", "seed"}
 LLM_PROTOCOLS = {"chat_completions", "responses"}
@@ -130,6 +132,8 @@ class Config:
     few_shot_examples: int = 0
     row_progress_seconds: float | None = None
     max_consecutive_row_failures: int | None = None
+    few_shot_strategy: str = "balanced-v1"
+    few_shot_seed: int = 0
 
     def __post_init__(self):
         from .backends.tfm import PROVIDERS
@@ -201,10 +205,11 @@ class Config:
             raise ValueError("concurrency must be a positive integer")
         if self.max_rows is not None and (type(self.max_rows) is not int or self.max_rows < 1):
             raise ValueError("max_rows must be a positive integer or null")
-        if type(self.few_shot_examples) is not int or self.few_shot_examples < 0:
-            raise ValueError("few_shot_examples must be a nonnegative integer")
-        if self.few_shot_examples and self.model_type != 'llm':
-            raise ValueError("few_shot_examples applies to the LLM backend")
+        validate_few_shot_options(self.few_shot_examples, self.few_shot_strategy, self.few_shot_seed)
+        if self.model_type != 'llm' and (
+            self.few_shot_examples or self.few_shot_strategy != 'balanced-v1' or self.few_shot_seed
+        ):
+            raise ValueError("Few-shot options apply to the LLM backend")
         if self.row_progress_seconds is not None and (
             type(self.row_progress_seconds) not in (int, float)
             or not math.isfinite(self.row_progress_seconds) or self.row_progress_seconds <= 0
@@ -231,6 +236,12 @@ class Config:
 
     def redacted(self):
         return asdict(self)  # No key or arbitrary headers are accepted in this schema.
+
+    @property
+    def few_shot_options(self):
+        return {name: getattr(self, name) for name in (
+            'few_shot_examples', 'few_shot_strategy', 'few_shot_seed',
+        )}
 
     @property
     def experiment_protocol(self):

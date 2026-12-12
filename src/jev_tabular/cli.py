@@ -7,16 +7,20 @@ import sys
 from dataclasses import replace
 
 from .config import load_config
+from .data import FEW_SHOT_STRATEGIES
 from .errors import PredictionValidationError, error_details
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Zero-shot Jev on TabArena classification and regression tasks")
+    parser = argparse.ArgumentParser(description="Run TabArena classification and regression experiments")
     parser.add_argument("command", choices=["check-config", "check-api", "list-tasks", "run", "benchmark-batches"])
     parser.add_argument("--config", default="configs/smoke.yaml")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--batch-size", type=int, help="Rows per HTTP request (default: YAML batch_size, 50)")
     parser.add_argument("--max-rows", type=int, help="Evaluate at most this many test rows per split")
+    parser.add_argument("--few-shot-examples", type=int, help="Training examples per LLM prompt (0 for zero-shot)")
+    parser.add_argument("--few-shot-strategy", choices=FEW_SHOT_STRATEGIES, help="LLM example allocation strategy")
+    parser.add_argument("--few-shot-seed", type=int, help="Seed for LLM example sampling and ordering")
     parser.add_argument("--output-dir", help="Run directory (overrides YAML)")
     parser.add_argument("--cache-dir", help="Prediction cache directory (overrides YAML)")
     parser.add_argument("--concurrency", type=int, help="Maximum requests in flight (overrides YAML)")
@@ -42,6 +46,7 @@ def main(argv=None):
         overrides = {name: getattr(args, name) for name in (
             "batch_size", "concurrency", "max_input_tokens", "max_question_tokens",
             "cache_dir", "output_dir", "max_rows", "row_progress_seconds", "max_consecutive_row_failures",
+            "few_shot_examples", "few_shot_strategy", "few_shot_seed",
         ) if getattr(args, name) is not None}
         api_overrides = {name: getattr(args, name) for name in ("timeout", "retries")
                          if getattr(args, name) is not None}

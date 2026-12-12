@@ -338,12 +338,20 @@ cap. Set `temperature` or `top_p` for endpoints with inactive reasoning. Local m
 uses `LOCAL_LLM_API_KEY` by default when the server requires a credential.
 
 Set `few_shot_examples` to send sampled training rows before the test row. It
-defaults to zero. The sampler uses seed 0 and stratifies by class or target
-quantile. Examples use `choice` identifiers for classification and `value` for
-regression. The LLM input budget estimates
-one token per four UTF-8 bytes of the serialized prompt and schema. Increase
-`max_input_tokens` for wider rows or larger few-shot prompts if the endpoint's
-context window permits it.
+defaults to zero. `balanced-v1` gives each class as many examples as possible
+under an equal allocation and redistributes unused slots when a class runs out.
+For regression it balances across up to ten empirical target-rank bins. Use
+`stratified-v1` for allocation proportional to stratum sizes. Both strategies
+draw without replacement and interleave strata in seed-dependent round-robin
+order. Set `few_shot_seed` to reproduce the example selection and order.
+
+`--few-shot-examples`, `--few-shot-strategy`, and `--few-shot-seed` override YAML.
+Each completed few-shot `result.json` records the original `example_indices` in
+prompt order. For classification, `example_class_counts` records the sampled
+count for each prompt class identifier and label. Resume checks require matching
+few-shot settings. Requests with identical serialized prompts, model identity,
+and generation settings share row-cache entries. The LLM input budget estimates
+one token per four UTF-8 bytes of the serialized prompt and schema.
 
 The model interface is `fit(X, y)`, `predict_result(X)`, and `cleanup()`.
 `PredictionResult` contains original-label predictions, optional probabilities,

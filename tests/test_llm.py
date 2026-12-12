@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 import unittest
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -17,6 +18,7 @@ from test_installed_integrations import installed
 from jev_tabular.backends import processing_signature
 from jev_tabular.backends.llm import LLMBackend, LLMClassifier, LLMRegressor, LLMSystemModel
 from jev_tabular.config import APIConfig, Config, Selection, load_config
+from jev_tabular.data import sample_few_shot_examples
 from jev_tabular.errors import BackendError, blocks_run, error_details
 from jev_tabular.evaluation import evaluate
 from jev_tabular.runner import run
@@ -126,10 +128,126 @@ class LLMTests(unittest.TestCase):
 
         X = pd.DataFrame({'signal': range(9)})
         y = ['majority'] * 7 + ['rare'] + ['majority']
-        classifier = LLMClassifier(self.backend, few_shot_examples=2).fit(X, y)
+        classifier = LLMClassifier(self.backend, few_shot_examples=2).fit(X, (label for label in y))
         self.assertEqual({example['choice'] for example in classifier.examples_}, {'class_0', 'class_1'})
         regressor = LLMRegressor(self.backend, few_shot_examples=3).fit(X, list(range(9)))
-        self.assertEqual([example['value'] // 3 for example in regressor.examples_], [0, 1, 2])
+        self.assertCountEqual([example['value'] // 3 for example in regressor.examples_], [0, 1, 2])
+
+    def test_balanced_shots_water_fill_and_interleave(self):
+        X = pd.DataFrame({'signal': range(55)}, index=range(100, 155))
+        y = pd.Series(['a'] * 40 + ['b'] * 10 + ['c'] * 5, index=X.index)
+        examples, labels = sample_few_shot_examples(X, y, 12, 'multiclass', seed=21)
+        self.assertEqual(Counter(labels), {'a': 4, 'b': 4, 'c': 4})
+        self.assertEqual(list(labels), list(labels.iloc[:3]) * 4)
+        self.assertEqual(len(set(examples.index)), 12)
+        pd.testing.assert_series_equal(labels, y.loc[examples.index])
+        again, _ = sample_few_shot_examples(X, y, 12, 'multiclass', seed=21)
+        pd.testing.assert_frame_equal(examples, again)
+        different, _ = sample_few_shot_examples(X, y, 12, 'multiclass', seed=22)
+        self.assertNotEqual(list(examples.index), list(different.index))
+        _, labels = sample_few_shot_examples(X, y, 24, 'multiclass', seed=21)
+        self.assertEqual(sorted(Counter(labels).values()), [5, 9, 10])
+        _, labels = sample_few_shot_examples(X, y, 1, 'multiclass', seed=21)
+        self.assertEqual(len(labels), 1)
+        all_examples, _ = sample_few_shot_examples(X, y, 100, 'multiclass', seed=21)
+        self.assertCountEqual(all_examples.index, X.index)
+        empty, labels = sample_few_shot_examples(X, y, 0, 'multiclass')
+        self.assertTrue(empty.empty and labels.empty)
+        _, labels = sample_few_shot_examples(X, y, 12, 'multiclass', strategy='stratified-v1')
+        self.assertEqual(Counter(labels), {'a': 9, 'b': 2, 'c': 1})
+        self.assertCountEqual(labels.iloc[:3], ['a', 'b', 'c'])
+
+    def test_regression_quantile_shots_with_duplicate_indices(self):
+        targets = pd.Series([n ** 3 for n in reversed(range(100))])
+        X = pd.DataFrame({'signal': range(100)}, index=[8] * 100)
+        processor = LLMRegressor(self.backend, few_shot_examples=24, few_shot_seed=5).fit(X, iter(targets))
+        self.assertEqual(processor.example_metadata_, {'example_indices': [8] * 24})
+        positions = [item['features']['signal'] for item in processor.examples_]
+        bins = [(99 - position) // 10 for position in positions]
+        self.assertEqual(sorted(Counter(bins).values()), [2] * 6 + [3] * 4)
+        self.assertEqual(bins[:10], bins[10:20])
+        self.assertCountEqual(bins[:10], range(10))
+        self.assertEqual([item['value'] for item in processor.examples_], targets.iloc[positions].tolist())
+
+    def test_few_shot_counts_use_prompt_class_identifiers(self):
+        X = pd.DataFrame({'signal': range(4)})
+        for label in ['a', pd.Timestamp('2026-01-01')]:
+            with self.subTest(label=label):
+                model = LLMClassifier(self.backend, few_shot_examples=1, few_shot_seed=3).fit(X, [0, label, label, label])
+                self.assertEqual(model.examples_[0]['choice'], 'class_1')
+                self.assertEqual([item['count'] for item in model.example_metadata_['example_class_counts']], [0, 1])
+
+    def test_identical_few_shot_prompts_share_cache(self):
+        X = pd.DataFrame({'signal': [1] * 6})
+        y = ['a'] * 3 + ['b'] * 3
+        settings = {'few_shot_examples': 2}
+
+        def predict(**options):
+            model = LLMClassifier(self.backend, cache_dir=self.tmp.name, concurrency=1,
+                                  **(settings | options)).fit(X, y)
+            result = model.predict_result(X.iloc[:1])
+            return model.request(X.iloc[0]), result.statistics['cache_hits']
+
+        original, cached = predict()
+        self.assertEqual(cached, 0)
+        self.assertEqual(predict(), (original, 1))
+        self.assertEqual(predict(few_shot_strategy='stratified-v1'), (original, 1))
+        self.assertEqual(predict(few_shot_seed=1), (original, 1))
+        zero_shot, cached = predict(few_shot_examples=0)
+        self.assertNotEqual(zero_shot, original)
+        self.assertEqual(cached, 0)
+
+    def test_few_shot_runner_persists_examples_and_isolates_resume(self):
+        config = Config(model_type='llm', max_rows=2, concurrency=1,
+                        cache_dir=self.tmp.name + '/cache', output_dir=self.tmp.name + '/zero')
+        jobs = discover(Selection(problem_types=['binary'], max_datasets=1, splits=['r0f0']),
+                        fixture_collection())
+        train = pd.DataFrame({'signal': range(7)}, index=[10, 11, 12, 13, 14, 15, 16])
+        labels = pd.Series(['a'] * 5 + ['b'] * 2, index=train.index)
+        test = pd.DataFrame({'signal': range(10, 20)}, index=range(50, 60))
+        targets = pd.Series(['a'] * 9 + ['b'], index=test.index)
+        task = NS(problem_type='binary', eval_metric='log_loss',
+                  get_train_test_split=lambda **kw: (train, labels, test, targets),
+                  get_validation_metadata=lambda: NS(get_target_name=lambda: 'target'))
+        self.backend.identity['few_shot_examples'] = 0
+        zero, _ = run(config, jobs, self.backend, task_loader=lambda job: task)
+        few_config = replace(config, few_shot_examples=4, output_dir=self.tmp.name + '/few')
+        few, summary = run(few_config, jobs, self.backend, task_loader=lambda job: task)
+        self.assertEqual(summary['status'], 'complete')
+        self.assertEqual(next(zero.rglob('predictions.json')).read_bytes(),
+                         next(few.rglob('predictions.json')).read_bytes())
+        result = json.loads(next(few.rglob('result.json')).read_text())
+        body = json.loads(self.backend.calls[-1]['messages'][1]['content'])
+        self.assertEqual(result['example_indices'], [10 + example['features']['signal'] for example in body['examples']])
+        self.assertEqual(result['example_class_counts'], [{'choice': 'class_0', 'label': 'a', 'count': 2},
+                                                          {'choice': 'class_1', 'label': 'b', 'count': 2}])
+        self.assertEqual(len(prepare_resume(few_config, jobs, [few])), 1)
+        for overrides in ({'few_shot_strategy': 'stratified-v1'}, {'few_shot_seed': 7},
+                          {'few_shot_examples': 0}):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(RunError, 'processing signature differs'):
+                prepare_resume(replace(few_config, **overrides), jobs, [few])
+        zero_variant = replace(config, few_shot_strategy='stratified-v1', few_shot_seed=7)
+        self.assertEqual(processing_signature(zero_variant), {
+            'preprocessing': 'raw-table-v1', 'processing': 'llm-structured-v3',
+            'protocol': 'chat_completions', 'deployment': 'api', 'revision': '',
+            'response_format': 'json_schema', 'options': {}, 'truncation_retry_tokens': None,
+            'few_shot_examples': 0,
+        })
+        self.assertEqual(len(prepare_resume(zero_variant, jobs, [zero])), 1)
+        baseline = LLMClassifier(self.backend).fit(train, labels)
+        variant = LLMClassifier(self.backend, **zero_variant.few_shot_options).fit(train, labels)
+        self.assertEqual(variant.request(test.iloc[0]), baseline.request(test.iloc[0]))
+        metadata_path = few / 'metadata.json'
+        metadata = json.loads(metadata_path.read_text())
+        self.assertEqual(metadata['protocol'], 'few-shot-v2')
+        self.assertNotIn('few_shot_examples', metadata['model_identity'])
+        self.assertEqual(self.backend.identity['few_shot_examples'], 0)
+        self.assertEqual(metadata['processing_signature'], processing_signature(few_config))
+        metadata['processing_signature'].pop('few_shot_strategy')
+        metadata['processing_signature'].pop('few_shot_seed')
+        metadata_path.write_text(json.dumps(metadata))
+        with self.assertRaisesRegex(RunError, 'processing signature differs'):
+            prepare_resume(few_config, jobs, [few])
 
     def test_partial_recovery_and_cache_isolation(self):
         self.backend.bad = True
@@ -268,6 +386,21 @@ class LLMTests(unittest.TestCase):
 
 
 class LLMTransportTests(unittest.TestCase):
+    @unittest.skipUnless(installed('openai'), 'Install the llm extra for SDK transport checks')
+    def test_backend_identity_uses_transport_settings_only(self):
+        from jev_tabular.backends import create_backend
+
+        config = Config(model_type='llm', api=APIConfig(deployment='local', endpoint='http://127.0.0.1:8000/v1'),
+                        few_shot_examples=16, few_shot_seed=75, few_shot_strategy='stratified-v1')
+        backend = create_backend(config)
+        self.addCleanup(backend.close)
+        zero = replace(config, few_shot_examples=0)
+        zero_backend = create_backend(zero)
+        self.addCleanup(zero_backend.close)
+        self.assertEqual(backend.identity, zero_backend.identity)
+        signature = processing_signature(config)
+        self.assertEqual({name: signature[name] for name in config.few_shot_options}, config.few_shot_options)
+
     def test_truncation_retry_and_failed_row_diagnostics(self):
         try:
             import httpx
@@ -525,6 +658,22 @@ class LLMTransportTests(unittest.TestCase):
             report = json.loads(output.getvalue())
             self.assertEqual(report['model_resolution_requests'], 1)
             self.assertEqual(report['prediction_rows_upper_bound'], len(report['jobs']))
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(['check-config', '--config', str(config), '--few-shot-examples', '16',
+                                       '--few-shot-strategy', 'stratified-v1', '--few-shot-seed', '31']), 0)
+            settings = json.loads(output.getvalue())['configuration']
+            self.assertEqual((settings['few_shot_examples'], settings['few_shot_strategy'],
+                              settings['few_shot_seed']), (16, 'stratified-v1', 31))
+
+    def test_invalid_few_shot_settings(self):
+        for name, value in [('few_shot_examples', -1), ('few_shot_examples', True),
+                            ('few_shot_strategy', 'unknown'), ('few_shot_seed', -1), ('few_shot_seed', True)]:
+            options = {name: value}
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(ValueError, name):
+                    Config(model_type='llm', **options)
+                with self.assertRaisesRegex(ValueError, name):
+                    LLMClassifier(FakeLLM(), **options)
 
     def test_fenced_json_responses_are_parsed_without_changing_requests(self):
         from jev_tabular.backends.llm import parse_json_object

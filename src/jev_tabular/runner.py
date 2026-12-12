@@ -43,6 +43,9 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
         identity = dict(backend.identity)
         if any(record[2]["model_identity"]["model"] != identity["model"] for record in reused.values()):
             raise RunError("Resolved model differs from resume results")
+    if config.model_type == 'llm' and config.few_shot_examples:
+        # The zero in the backend identity is retained for legacy row-cache keys.
+        identity.pop('few_shot_examples', None)
     experiment = {"configuration": config.redacted(), "model_identity": identity,
                   "tabarena_revision": TABARENA_REVISION, "packages": package_versions(),
                   "jobs": [j.public() for j in jobs], "protocol": config.experiment_protocol,
@@ -87,7 +90,7 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                            "instructions": config.instructions.get(job.dataset, ""),
                            "label_descriptions": config.label_descriptions.get(job.dataset, {})}
                 if config.model_type == 'llm':
-                    options.update(few_shot_examples=config.few_shot_examples,
+                    options.update(**config.few_shot_options,
                                    row_progress_seconds=config.row_progress_seconds,
                                    max_consecutive_row_failures=config.max_consecutive_row_failures,
                                    row_progress=(lambda state, i=position, j=job: progress(i, len(jobs), j, state))
@@ -135,6 +138,8 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                           "evaluated_rows": len(X_test),
                           "fit_seconds": fitted - started, "predict_seconds": predicted - fitted,
                           "total_seconds": time.monotonic() - started, **prediction.statistics}
+                if config.few_shot_examples:
+                    result.update(model.prediction_processor.example_metadata_)
 
                 atomic_json(marker, result)  # Written last; this is the sole completion marker.
                 atomic_json(directory / "status.json", {"status": "complete", "job": job.public()})

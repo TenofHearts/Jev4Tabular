@@ -4,7 +4,7 @@ def create_backend(config):
         from .llm import LLMBackend
         return LLMBackend(config.api, config.credential_env,
                           regression_only=set(config.selection.problem_types) == {'regression'},
-                          max_input_tokens=config.max_input_tokens, few_shot_examples=config.few_shot_examples)
+                          max_input_tokens=config.max_input_tokens)
     if config.model_type != 'jev':
         from .tfm import DecisionBackend
         return DecisionBackend(config)
@@ -23,7 +23,10 @@ def create_model(config):
 def processing_signature(config):
     if config.model_type == 'llm':
         from .llm import processing_options
-        return {'preprocessing': 'raw-table-v1', **processing_options(config.api, config.few_shot_examples)}
+        signature = {'preprocessing': 'raw-table-v1', **processing_options(config.api)}
+        if config.few_shot_examples:
+            signature.update(config.few_shot_options)
+        return signature
     if config.model_type != 'jev':
         return {'preprocessing': 'raw-table-v1', 'processing': 'tfm-zero-shot-v1',
                 'provider': config.model_type,

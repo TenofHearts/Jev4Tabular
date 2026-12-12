@@ -5,10 +5,12 @@ import os
 import re
 import sys
 import time
+from collections import Counter
+from collections.abc import Iterator
 
 import pandas as pd
 
-from ..data import TabularSchema, sample_test_rows, scalar
+from ..data import TabularSchema, sample_few_shot_examples, scalar, validate_few_shot_options
 from ..errors import BackendError, PredictionValidationError, response_details
 from ..prediction import PredictionResult, complete_class_ranking
 
@@ -16,12 +18,13 @@ LLM_REGRESSION_POLICY = {'version': 'llm-regression-json-v3', 'output': 'finite_
                          'scale_context': 'training_target_range', 'interval_level': 0.8}
 
 
-def processing_options(settings, few_shot_examples=0):
+def processing_options(settings):
+    # Preserve the legacy zero-shot cache identity while keying prompts by their request bodies.
     signature = {'processing': 'llm-structured-v3',
             'protocol': 'chat_completions' if settings.protocol == 'systemone' else settings.protocol,
             'deployment': settings.deployment, 'revision': settings.revision,
             'response_format': settings.response_format, 'options': dict(settings.options),
-            'truncation_retry_tokens': settings.truncation_retry_tokens, 'few_shot_examples': few_shot_examples}
+            'truncation_retry_tokens': settings.truncation_retry_tokens, 'few_shot_examples': 0}
     if not settings.pin_model_snapshot:
         signature['pin_model_snapshot'] = False
     return signature
@@ -62,7 +65,9 @@ def regression_auxiliary(response):
 class LLMClassifier(TabularSchema):
     def __init__(self, backend, *, cache_dir="cache/predictions", concurrency=24,
                  target_name="target", instructions="", label_descriptions=None, few_shot_examples=0,
+                 few_shot_strategy='balanced-v1', few_shot_seed=0,
                  row_progress=None, row_progress_seconds=None, max_consecutive_row_failures=None):
+        validate_few_shot_options(few_shot_examples, few_shot_strategy, few_shot_seed)
         self.backend = backend
         self.cache_dir = cache_dir
         self.concurrency = concurrency
@@ -70,10 +75,13 @@ class LLMClassifier(TabularSchema):
         self.instructions = instructions
         self.label_descriptions = label_descriptions or {}
         self.few_shot_examples = few_shot_examples
+        self.few_shot_strategy = few_shot_strategy
+        self.few_shot_seed = few_shot_seed
         self.row_progress = row_progress
         self.row_progress_seconds = row_progress_seconds
         self.max_consecutive_row_failures = max_consecutive_row_failures
         self.examples_ = []
+        self.example_metadata_ = {}
         self.records = []
         self.batch_records = []
         self.failures = []
@@ -81,6 +89,8 @@ class LLMClassifier(TabularSchema):
         self.unattempted_rows = 0
 
     def fit(self, X, y, *, classes=None):
+        if isinstance(y, Iterator):
+            y = list(y)
         super().fit(X, y, classes=classes)
         self._fit_examples(X, y)
         return self
@@ -90,12 +100,23 @@ class LLMClassifier(TabularSchema):
 
     def _fit_examples(self, X, y, problem_type='multiclass'):
         self.examples_ = []
-        if self.few_shot_examples:
-            targets = pd.Series(list(y), index=X.index, dtype=object)
-            examples, labels = sample_test_rows(X, targets, self.few_shot_examples, problem_type)
-            self.examples_ = [{'features': self._features(dict(zip(X.columns, values))),
-                               **self._example_answer(label)}
-                              for values, label in zip(examples.itertuples(index=False, name=None), labels)]
+        self.example_metadata_ = {}
+        if not self.few_shot_examples:
+            return
+        examples, labels = sample_few_shot_examples(
+            X, y, self.few_shot_examples, problem_type,
+            strategy=self.few_shot_strategy, seed=self.few_shot_seed,
+        )
+        self.examples_ = [{'features': self._features(dict(zip(X.columns, values))),
+                           **self._example_answer(label)}
+                          for values, label in zip(examples.itertuples(index=False, name=None), labels)]
+        self.example_metadata_ = {'example_indices': [scalar(index) for index in examples.index]}
+        if problem_type != 'regression':
+            sampled_counts = Counter(example['choice'] for example in self.examples_)
+            self.example_metadata_['example_class_counts'] = [
+                {'choice': choice, 'label': label, 'count': sampled_counts[choice]}
+                for choice, label in self.option_to_label_.items()
+            ]
 
     def _example_answer(self, label):
         return {'choice': self.label_to_option_[scalar(label)]}
@@ -188,13 +209,11 @@ class LLMSystemModel:
 
 
 class LLMBackend:
-    def __init__(self, settings, key_env, *, regression_only=False, max_input_tokens=60000,
-                 few_shot_examples=0):
+    def __init__(self, settings, key_env, *, regression_only=False, max_input_tokens=60000):
         from openai import OpenAI
         self.settings = settings
         self.regression_only = regression_only
         self.max_input_tokens = max_input_tokens
-        self.few_shot_examples = few_shot_examples
         key = os.environ.get(key_env)
         if not key and settings.deployment != 'local':
             raise PredictionValidationError(f"Missing credential environment variable: {key_env}")
@@ -208,7 +227,7 @@ class LLMBackend:
         return {'endpoint': self.settings.endpoint, 'requested_model': self.settings.model,
                 'model': (self.resolution_record['model'] if self.resolution_record
                           else self.settings.model),
-                'model_type': 'llm', **processing_options(self.settings, self.few_shot_examples)}
+                'model_type': 'llm', **processing_options(self.settings)}
 
     def resolve(self, *, model=None):
         if self.resolution_record is None:
@@ -401,6 +420,8 @@ class LLMBackend:
 class LLMRegressor(LLMClassifier):
     def fit(self, X, y):
         from ..regression import fit_regression
+        if self.few_shot_examples:
+            y = list(y)
         fit_regression(self, X, y)
         self._fit_examples(X, y, problem_type='regression')
         return self

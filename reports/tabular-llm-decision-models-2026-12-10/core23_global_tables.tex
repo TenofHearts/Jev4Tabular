@@ -1,0 +1,340 @@
+% ==============================================================================
+% Global Core-23 Benchmark Tables (Zero-Shot Frontier LLMs & Decision Models)
+% Source: reports/tabular-llm-decision-models-2026-12-10/report.md & Core-23 r0f0
+% ==============================================================================
+% HOW TO COPY INTO YOUR EXISTING LATEX TEMPLATE:
+%   1. If your template loads xcolor internally, put this BEFORE \documentclass
+%      (e.g., in your pre-\documentclass settings file):
+%
+%        \PassOptionsToPackage{table}{xcolor}
+%
+%   2. Put these packages & macros AFTER \documentclass (before \begin{document}):
+%
+%        \usepackage{booktabs}
+%        \usepackage{graphicx}
+%        \usepackage{threeparttable}
+%        \usepackage{colortbl}   % ensures \cellcolor works even if xcolor was preloaded
+%        \usepackage{amsmath}
+%        \definecolor{bestblue}{HTML}{D9E8FB}
+%        \newcommand{\bestoverall}[1]{\cellcolor{bestblue}\textbf{#1}}
+%        \newcommand{\bestzs}[1]{\textbf{#1}}
+%
+%   2. Copy any individual \begin{table*} ... \end{table*} block below into
+%      your manuscript, OR include all six tables via \input{core23_global_tables}.
+%      (For single-column templates such as NeurIPS/ICLR, table* works directly
+%      or can be changed to table.)
+%
+% CONTENTS:
+%   Part I  -- Zero-Shot Frontier LLM Results on Core-23 (Tables 1--3)
+%              Table 1 (tab:llm_binary_core23):     Binary Classification (10 ds)
+%              Table 2 (tab:llm_multiclass_core23): Multiclass Classification (6 ds)
+%              Table 3 (tab:llm_regression_core23): Regression & Calibration (7 ds)
+%   Part II -- Zero-Shot Decision Model Results on Core-23 (Tables 4--6)
+%              Table 4 (tab:dm_binary_core23):      Binary Classification (10 ds)
+%              Table 5 (tab:dm_multiclass_core23):  Multiclass Classification (6 ds)
+%              Table 6 (tab:dm_regression_core23):  Regression (7 ds)
+% ==============================================================================
+
+% ==============================================================================
+% TABLE 1: Zero-Shot Frontier LLMs -- Binary Classification (Core-23, 10 Datasets)
+% ==============================================================================
+\begin{table*}[t]
+\centering
+\caption{Global binary classification results on the Core-23 subset (10 datasets): zero-shot frontier LLMs vs.\ supervised Tabular Foundation Models (TFMs) and tree/linear baselines. \protect\colorbox{bestblue}{\textbf{Bold with blue shading}} denotes the best performing method overall per metric; \textbf{bold only} denotes the best zero-shot LLM.}
+\label{tab:llm_binary_core23}
+\begin{threeparttable}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ll crrrr rrc}
+\toprule
+ & & \multicolumn{5}{c}{Probability-Free Metrics (\texttt{max1000})} & \multicolumn{3}{c}{Official / Auxiliary ROC AUC} \\
+\cmidrule(lr){3-7} \cmidrule(lr){8-10}
+Model & Paradigm & Mean MCC $\uparrow$ [95\% CI] & Med.\ MCC $\uparrow$ & Adj.\ Bal.\ Acc.\ $\uparrow$ & Macro F1 $\uparrow$ & Acc.\ $\uparrow$ & Mean $\uparrow$ & Med.\ $\uparrow$ & $\ge 0.70$ \\
+\midrule
+\multicolumn{10}{l}{\textit{Supervised AutoML, TFMs \& Deep Tabular (Official TabArena \texttt{r0f0})}} \\
+AutoGluon 1.5 (4h) & AutoML & -- & -- & -- & -- & -- & \bestoverall{0.8733} & \bestoverall{0.8965} & 9/10 \\
+TabPFN-v2.6 (def) & TFM & -- & -- & -- & -- & -- & 0.8731 & 0.8963 & 9/10 \\
+RealTabPFN-v2.5 (t+e) & TFM & -- & -- & -- & -- & -- & 0.8710 & 0.8933 & 9/10 \\
+TabICLv2 (def) & TFM & -- & -- & -- & -- & -- & 0.8712 & 0.8916 & 9/10 \\
+TabDPT (t+e) & TFM & -- & -- & -- & -- & -- & 0.8658 & 0.8862 & 9/10 \\
+SAP-RPT-OSS (def) & TFM & -- & -- & -- & -- & -- & 0.8546 & 0.8666 & 9/10 \\
+LimiX (def) & TFM & -- & -- & -- & -- & -- & 0.8466 & 0.8860 & 9/10 \\
+RealMLP (t+e) & Deep Tab. & -- & -- & -- & -- & -- & 0.8712 & 0.8933 & 9/10 \\
+TabM (t+e) & Deep Tab. & -- & -- & -- & -- & -- & 0.8669 & 0.8961 & 9/10 \\
+\midrule
+\multicolumn{10}{l}{\textit{Supervised Trees \& Linear Baselines (Official TabArena \texttt{r0f0})}} \\
+CatBoost (t+e) & Tree & -- & -- & -- & -- & -- & 0.8662 & 0.8895 & 9/10 \\
+LightGBM (t+e) & Tree & -- & -- & -- & -- & -- & 0.8680 & 0.8904 & 9/10 \\
+XGBoost (t+e) & Tree & -- & -- & -- & -- & -- & 0.8665 & 0.8891 & 9/10 \\
+CatBoost (def) & Tree & -- & -- & -- & -- & -- & 0.8661 & 0.8872 & 9/10 \\
+LightGBM (def) & Tree & -- & -- & -- & -- & -- & 0.8606 & 0.8829 & 9/10 \\
+EBM (def) & Tree/GAM & -- & -- & -- & -- & -- & 0.8622 & 0.8841 & 9/10 \\
+RandomForest (def) & Tree & -- & -- & -- & -- & -- & 0.8515 & 0.8649 & 9/10 \\
+LinearModel (def) & Linear & -- & -- & -- & -- & -- & 0.8368 & 0.8620 & 8/10 \\
+\midrule
+\multicolumn{10}{l}{\textit{Supervised Trees \& Linear Baselines (Local \texttt{max1000}, Exact LLM Test Rows)}} \\
+HistGBDT (def) & Tree & \bestoverall{0.4885 {\scriptsize [0.369, 0.614]}} & 0.4542 & \bestoverall{0.4412} & \bestoverall{0.7332} & \bestoverall{85.76\%} & 0.8572 & -- & -- \\
+RandomForest (def) & Tree & 0.4746 {\scriptsize [0.361, 0.591]} & \bestoverall{0.4600} & 0.4114 & 0.7210 & 85.70\% & 0.8530 & -- & -- \\
+ExtraTrees (def) & Tree & 0.4457 {\scriptsize [0.305, 0.590]} & 0.4301 & 0.3928 & 0.7118 & 85.38\% & 0.8474 & -- & -- \\
+LogReg (def) & Linear & 0.4262 {\scriptsize [0.309, 0.556]} & 0.4146 & 0.3742 & 0.6999 & 84.05\% & 0.8244 & -- & -- \\
+\midrule\midrule
+\multicolumn{10}{l}{\textit{Zero-Shot Frontier LLMs (\texttt{max1000}, $n_{\mathrm{train}} = 0$)}} \\
+GPT-6-Astra & Zero-Shot LLM & \bestzs{0.3550 {\scriptsize [0.237, 0.459]}} & \bestzs{0.3897} & \bestzs{0.3582} & \bestzs{0.6594} & \bestzs{80.53\%} & \bestzs{0.7834} & \bestzs{0.8041} & \bestzs{8/10} \\
+Gemini-4-Argon-Low & Zero-Shot LLM & 0.2077 {\scriptsize [0.069, 0.351]} & 0.1800 & 0.1975 & 0.5915 & 79.00\% & 0.6670 & 0.6536 & 4/10 \\
+Claude-Opus-5.5 & Zero-Shot LLM & 0.1808 {\scriptsize [0.082, 0.297]} & 0.1572 & 0.2137 & 0.5652 & 68.17\% & 0.6445 & 0.6578 & 3/10 \\
+\bottomrule
+\end{tabular}%
+}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item \textit{Notes:} Official TabArena-v0.1 artifacts (\texttt{r0f0}) report split-level ROC AUC only (no raw test-row predictions for MCC/F1); local baselines (\texttt{max1000}) are refit on identical stratified test rows as the LLMs. LLM ROC AUC is computed from persisted auxiliary \texttt{class\_scores}. In the $\ge 0.70$ count column, 16 supervised baselines tie at 9/10 and are left unshaded for visual clarity.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+% ==============================================================================
+% TABLE 2: Zero-Shot Frontier LLMs -- Multiclass Classification (Core-23, 6 Datasets)
+% ==============================================================================
+\begin{table*}[t]
+\centering
+\caption{Global multiclass classification results on the Core-23 subset (6 datasets, exact \texttt{max1000} test rows): zero-shot frontier LLMs vs.\ supervised tree and linear baselines under probability-free and ranking metrics. \protect\colorbox{bestblue}{\textbf{Bold with blue shading}} denotes the best performing method overall per metric; \textbf{bold only} denotes the best zero-shot LLM.}
+\label{tab:llm_multiclass_core23}
+\begin{threeparttable}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ll crrrrrr}
+\toprule
+Model & Paradigm & Mean MCC $\uparrow$ [95\% CI] & Med.\ MCC $\uparrow$ & Adj.\ Bal.\ Acc.\ $\uparrow$ & Macro F1 $\uparrow$ & Macro-MRR $\uparrow$ & Adj.\ MRR $\uparrow$ & Acc.\ $\uparrow$ \\
+\midrule
+\multicolumn{9}{l}{\textit{Supervised Trees \& Linear Baselines (Local \texttt{max1000}, Exact LLM Test Rows)}} \\
+HistGBDT (def) & Tree & \bestoverall{0.7994 {\scriptsize [0.650, 0.934]}} & 0.8683 & \bestoverall{0.7124} & \bestoverall{0.7879} & \bestoverall{0.8528} & \bestoverall{0.7260} & \bestoverall{90.71\%} \\
+RandomForest (def) & Tree & 0.7946 {\scriptsize [0.638, 0.933]} & 0.8642 & 0.6985 & 0.7758 & 0.8478 & 0.7154 & 90.60\% \\
+ExtraTrees (def) & Tree & 0.7905 {\scriptsize [0.635, 0.926]} & \bestoverall{0.8710} & 0.6914 & 0.7747 & 0.8467 & 0.7132 & 90.51\% \\
+LogReg (def) & Linear & 0.7125 {\scriptsize [0.537, 0.875]} & 0.7655 & 0.6353 & 0.7343 & 0.8278 & 0.6593 & 85.43\% \\
+\midrule\midrule
+\multicolumn{9}{l}{\textit{Zero-Shot Frontier LLMs (\texttt{max1000}, $n_{\mathrm{train}} = 0$)}} \\
+GPT-6-Astra & Zero-Shot LLM & \bestzs{0.6005 {\scriptsize [0.386, 0.813]}} & \bestzs{0.5561} & \bestzs{0.5216} & \bestzs{0.6239} & \bestzs{0.7623} & \bestzs{0.5449} & \bestzs{81.20\%} \\
+Gemini-4-Argon-Low & Zero-Shot LLM & 0.2298 {\scriptsize [0.055, 0.396]} & 0.2766 & 0.2007 & 0.3354 & 0.6307 & 0.2261 & 47.83\% \\
+Claude-Opus-5.5 & Zero-Shot LLM & 0.1916 {\scriptsize [0.074, 0.305]} & 0.1891 & 0.1952 & 0.3852 & 0.6269 & 0.2199 & 50.03\% \\
+\bottomrule
+\end{tabular}%
+}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item \textit{Notes:} All models are evaluated on identical stratified \texttt{max1000} test rows. Official TabArena-v0.1 TFMs and GBDTs publish split-level multiclass Log Loss only, which is deliberately withheld for zero-shot LLMs to avoid conflating verbalized-score miscalibration with discrimination; full official TFM and tree multiclass Log Loss results on Core-23 are provided in Table~\ref{tab:dm_multiclass_core23}.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+% ==============================================================================
+% TABLE 3: Zero-Shot Frontier LLMs -- Regression (Core-23, 7 Datasets)
+% ==============================================================================
+\begin{table*}[t]
+\centering
+\caption{Global regression and 80\% prediction-interval calibration results on the Core-23 subset (7 datasets): zero-shot frontier LLMs vs.\ supervised TFMs and tree/linear baselines. \protect\colorbox{bestblue}{\textbf{Bold with blue shading}} denotes the best performing method overall per metric (closest to 0.80 for 80\% Coverage); \textbf{bold only} denotes the best zero-shot LLM.}
+\label{tab:llm_regression_core23}
+\begin{threeparttable}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ll rrrc rrrrr}
+\toprule
+ & & \multicolumn{4}{c}{Official RMSE Ratio ($\mathrm{RMSE} / \mathrm{RMSE}_{\mathrm{mean}}$)} & \multicolumn{5}{c}{Probability-Free \& Calibration (\texttt{max1000})} \\
+\cmidrule(lr){3-6} \cmidrule(lr){7-11}
+Model & Paradigm & Mean $\downarrow$ & GMean $\downarrow$ & Med.\ $\downarrow$ & $< 1.0$ & Mean NRMSE $\downarrow$ & Mean NMAE $\downarrow$ & Spearman $\rho$ $\uparrow$ & 80\% Cov.\ & Width $\downarrow$ \\
+\midrule
+\multicolumn{11}{l}{\textit{Supervised AutoML, TFMs \& Deep Tabular (Official TabArena \texttt{r0f0})}} \\
+AutoGluon 1.5 (4h) & AutoML & \bestoverall{0.3361} & 0.2838 & 0.3485 & 7/7 & -- & -- & -- & -- & -- \\
+TabPFN-v2.6 (def) & TFM & 0.3384 & 0.2856 & 0.3427 & 7/7 & -- & -- & -- & -- & -- \\
+RealTabPFN-v2.5 (t+e) & TFM & 0.3365 & \bestoverall{0.2817} & 0.3413 & 7/7 & -- & -- & -- & -- & -- \\
+TabICLv2 (def) & TFM & 0.3426 & 0.2886 & \bestoverall{0.3411} & 7/7 & -- & -- & -- & -- & -- \\
+TabDPT (t+e) & TFM & 0.3406 & 0.2884 & 0.3524 & 7/7 & -- & -- & -- & -- & -- \\
+SAP-RPT-OSS (def) & TFM & 0.3629 & 0.3123 & 0.3546 & 7/7 & -- & -- & -- & -- & -- \\
+LimiX (def) & TFM & 0.3688 & 0.3180 & 0.3476 & 7/7 & -- & -- & -- & -- & -- \\
+RealMLP (t+e) & Deep Tab. & 0.3420 & 0.2904 & 0.3482 & 7/7 & -- & -- & -- & -- & -- \\
+TabM (t+e) & Deep Tab. & 0.3493 & 0.2943 & 0.3545 & 7/7 & -- & -- & -- & -- & -- \\
+\midrule
+\multicolumn{11}{l}{\textit{Supervised Trees \& Linear Baselines (Official TabArena \texttt{r0f0})}} \\
+CatBoost (t+e) & Tree & 0.3503 & 0.3021 & 0.3561 & 7/7 & -- & -- & -- & -- & -- \\
+LightGBM (t+e) & Tree & 0.3526 & 0.3062 & 0.3548 & 7/7 & -- & -- & -- & -- & -- \\
+XGBoost (t+e) & Tree & 0.3552 & 0.3086 & 0.3577 & 7/7 & -- & -- & -- & -- & -- \\
+CatBoost (def) & Tree & 0.3567 & 0.3121 & 0.3556 & 7/7 & -- & -- & -- & -- & -- \\
+LightGBM (def) & Tree & 0.3660 & 0.3189 & 0.3665 & 7/7 & -- & -- & -- & -- & -- \\
+EBM (def) & Tree/GAM & 0.3797 & 0.3409 & 0.3617 & 7/7 & -- & -- & -- & -- & -- \\
+RandomForest (def) & Tree & 0.3844 & 0.3373 & 0.3817 & 7/7 & -- & -- & -- & -- & -- \\
+LinearModel (def) & Linear & 0.5786 & 0.5531 & 0.5116 & 7/7 & -- & -- & -- & -- & -- \\
+\midrule
+\multicolumn{11}{l}{\textit{Supervised Trees \& Linear Baselines (Local \texttt{max1000}, Exact LLM Test Rows)}} \\
+HistGBDT (def) & Tree & -- & -- & -- & -- & \bestoverall{0.3879} & 0.3472 & \bestoverall{0.8759} & 0.7243 & \bestoverall{0.825} \\
+RandomForest (def) & Tree & -- & -- & -- & -- & 0.3901 & 0.3410 & 0.8735 & -- & -- \\
+ExtraTrees (def) & Tree & -- & -- & -- & -- & 0.3949 & \bestoverall{0.3407} & 0.8618 & -- & -- \\
+Ridge (def) & Linear & -- & -- & -- & -- & 0.5490 & 0.5318 & 0.7864 & -- & -- \\
+\midrule\midrule
+\multicolumn{11}{l}{\textit{Zero-Shot Frontier LLMs (\texttt{max1000}, $n_{\mathrm{train}} = 0$)}} \\
+GPT-6-Astra & Zero-Shot LLM & \bestzs{0.5096} & \bestzs{0.4425} & \bestzs{0.4319} & \bestzs{6/7} & \bestzs{0.5098} & \bestzs{0.4513} & \bestzs{0.8233} & \bestoverall{0.8102} & \bestzs{1.060} \\
+Gemini-4-Argon-Low & Zero-Shot LLM & 0.7523 & 0.6653 & 0.6375 & 5/7 & 0.7527 & 0.6815 & 0.6132 & 0.6861 & 1.159 \\
+Claude-Opus-5.5 & Zero-Shot LLM & 1.4365 & 1.0970 & 1.0597 & 2/7 & 1.4370 & 1.0455 & 0.4368 & 0.5458 & 1.472 \\
+\bottomrule
+\end{tabular}%
+}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item \textit{Notes:} Official RMSE Ratio compares model RMSE against the training-mean predictor ($< 1.0$ beats baseline; all 17 TabArena baselines tie at 7/7 and are left unshaded in the count column). Local \texttt{HistGBDT (def)} 80\% prediction intervals use quantile loss ($q \in \{0.1, 0.9\}$). For 80\% Coverage, \texttt{GPT-6-Astra} (0.8102, $|\Delta| = 0.0102$) is closest to the nominal 0.80 target and therefore receives the overall-best highlight.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+% ==============================================================================
+% TABLE 4: Zero-Shot Decision Models -- Binary Classification (Core-23, 10 Datasets)
+% ==============================================================================
+\begin{table*}[t]
+\centering
+\caption{Global binary classification results on the Core-23 subset (10 datasets, official \texttt{r0f0} split): specialized zero-shot decision models vs.\ supervised TFMs and tree/linear baselines. \protect\colorbox{bestblue}{\textbf{Bold with blue shading}} denotes the best performing method overall per metric; \textbf{bold only} denotes the best zero-shot decision model.}
+\label{tab:dm_binary_core23}
+\begin{threeparttable}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ll rrcc rrr}
+\toprule
+Model & Paradigm & Mean ROC AUC $\uparrow$ & Med.\ ROC AUC $\uparrow$ & $\ge 0.70$ & $< 0.50$ $\downarrow$ & Mean Rank $\downarrow$ & Ds-Mean Acc.\ $\uparrow$ & Pooled Acc.\ $\uparrow$ \\
+\midrule
+\multicolumn{9}{l}{\textit{Supervised AutoML, TFMs \& Deep Tabular (Official TabArena \texttt{r0f0})}} \\
+AutoGluon 1.5 (4h) & AutoML & \bestoverall{0.8733} & \bestoverall{0.8965} & 9/10 & 0/10 & 3.90 & -- & -- \\
+TabPFN-v2.6 (def) & TFM & 0.8731 & 0.8963 & 9/10 & 0/10 & \bestoverall{3.80} & -- & -- \\
+RealTabPFN-v2.5 (t+e) & TFM & 0.8710 & 0.8933 & 9/10 & 0/10 & 4.40 & -- & -- \\
+TabICLv2 (def) & TFM & 0.8712 & 0.8916 & 9/10 & 0/10 & 4.80 & -- & -- \\
+TabDPT (t+e) & TFM & 0.8658 & 0.8862 & 9/10 & 0/10 & 7.60 & -- & -- \\
+SAP-RPT-OSS (def) & TFM & 0.8546 & 0.8666 & 9/10 & 0/10 & 12.20 & -- & -- \\
+LimiX (def) & TFM & 0.8466 & 0.8860 & 9/10 & 1/10 & 10.90 & -- & -- \\
+RealMLP (t+e) & Deep Tab. & 0.8712 & 0.8933 & 9/10 & 0/10 & 6.40 & -- & -- \\
+TabM (t+e) & Deep Tab. & 0.8669 & 0.8961 & 9/10 & 0/10 & 9.50 & -- & -- \\
+\midrule
+\multicolumn{9}{l}{\textit{Supervised Trees \& Linear Baselines (Official TabArena \texttt{r0f0})}} \\
+CatBoost (t+e) & Tree & 0.8662 & 0.8895 & 9/10 & 0/10 & 10.70 & -- & -- \\
+LightGBM (t+e) & Tree & 0.8680 & 0.8904 & 9/10 & 0/10 & 8.40 & -- & -- \\
+XGBoost (t+e) & Tree & 0.8665 & 0.8891 & 9/10 & 0/10 & 8.30 & -- & -- \\
+CatBoost (def) & Tree & 0.8661 & 0.8872 & 9/10 & 0/10 & 11.10 & -- & -- \\
+LightGBM (def) & Tree & 0.8606 & 0.8829 & 9/10 & 0/10 & 12.90 & -- & -- \\
+EBM (def) & Tree/GAM & 0.8622 & 0.8841 & 9/10 & 0/10 & 11.50 & -- & -- \\
+RandomForest (def) & Tree & 0.8515 & 0.8649 & 9/10 & 0/10 & 14.30 & -- & -- \\
+LinearModel (def) & Linear & 0.8368 & 0.8620 & 8/10 & 0/10 & 16.90 & -- & -- \\
+\midrule
+\textit{Majority / Chance Baseline} & \textit{Reference} & \textit{0.5000} & \textit{0.5000} & \textit{0/10} & \textit{0/10} & -- & \textit{76.51\%} & \textit{87.53\%} \\
+\midrule\midrule
+\multicolumn{9}{l}{\textit{Zero-Shot Decision Models (\texttt{r0f0}, 10/10 Coverage, $n_{\mathrm{train}} = 0$)}} \\
+Mammoth-1 & Decision Model & \bestzs{0.6830} & \bestzs{0.6958} & 4/10 & 2/10 & \bestzs{18.70} & 72.35\% & 81.03\% \\
+H2O-31B & Decision Model & 0.6527 & 0.6664 & \bestzs{5/10} & \bestzs{1/10} & 19.60 & \bestzs{74.95\%} & \bestzs{84.24\%} \\
+Jeff-1.1-Medium & Decision Model & 0.6449 & 0.6488 & 3/10 & 2/10 & 20.20 & 71.74\% & 80.75\% \\
+GLiDE-v1.2 & Decision Model & 0.6437 & 0.6905 & 3/10 & 3/10 & 20.00 & 65.78\% & 70.04\% \\
+Jev-1.14.0 & Decision Model & 0.6350 & 0.6507 & 3/10 & 3/10 & 20.40 & 66.05\% & 72.10\% \\
+StartLux-27B & Decision Model & 0.6168 & 0.6243 & 4/10 & 3/10 & 19.50 & 72.29\% & 81.77\% \\
+\bottomrule
+\end{tabular}%
+}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item \textit{Notes:} Mean Rank is computed across the 23 evaluated models (17 official TabArena supervised baselines + 6 zero-shot decision models) on the 10 binary Core-23 datasets. Official TabArena artifacts publish split-level ROC AUC only (accuracy unavailable in parquet summaries); decision-model accuracy is shown alongside the training majority-class reference. Mass-tied supervised count columns (9/10 and 0/10 across 16 models) are left unshaded.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+% ==============================================================================
+% TABLE 5: Zero-Shot Decision Models -- Multiclass Classification (Core-23, 6 Datasets)
+% ==============================================================================
+\begin{table*}[t]
+\centering
+\caption{Global multiclass classification results on the Core-23 subset (6 datasets, official \texttt{r0f0} split): specialized zero-shot decision models vs.\ supervised TFMs and tree/linear baselines. \protect\colorbox{bestblue}{\textbf{Bold with blue shading}} denotes the best performing method overall per metric; \textbf{bold only} denotes the best zero-shot decision model.}
+\label{tab:dm_multiclass_core23}
+\begin{threeparttable}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ll rrr c rrr}
+\toprule
+Model & Paradigm & Mean Log Loss $\downarrow$ & Med.\ Log Loss $\downarrow$ & \% Red.\ vs.\ Prior $\uparrow$ & \texttt{okay} ($\ge 10\%$) & Mean Rank $\downarrow$ & Ds-Mean Acc.\ $\uparrow$ & Pooled Acc.\ $\uparrow$ \\
+\midrule
+\multicolumn{9}{l}{\textit{Supervised AutoML, TFMs \& Deep Tabular (Official TabArena \texttt{r0f0})}} \\
+AutoGluon 1.5 (4h) & AutoML & \bestoverall{0.2535} & 0.2152 & $+$72.01\% & 6/6 & 3.33 & -- & -- \\
+TabPFN-v2.6 (def) & TFM & 0.2580 & 0.2236 & $+$71.62\% & 6/6 & 4.17 & -- & -- \\
+RealTabPFN-v2.5 (t+e) & TFM & 0.2550 & 0.2305 & \bestoverall{$+$72.03\%} & 6/6 & \bestoverall{2.83} & -- & -- \\
+TabICLv2 (def) & TFM & 0.2587 & \bestoverall{0.2141} & $+$71.41\% & 6/6 & 5.33 & -- & -- \\
+TabDPT (t+e) & TFM & 0.2776 & 0.2614 & $+$69.59\% & 6/6 & 10.00 & -- & -- \\
+SAP-RPT-OSS (def) & TFM & 0.2812 & 0.2714 & $+$69.47\% & 6/6 & 7.83 & -- & -- \\
+LimiX (def) & TFM & 0.2627 & 0.2316 & $+$71.03\% & 6/6 & 5.83 & -- & -- \\
+RealMLP (t+e) & Deep Tab. & 0.2678 & 0.2454 & $+$70.72\% & 6/6 & 7.50 & -- & -- \\
+TabM (t+e) & Deep Tab. & 0.2777 & 0.2721 & $+$69.79\% & 6/6 & 9.67 & -- & -- \\
+\midrule
+\multicolumn{9}{l}{\textit{Supervised Trees \& Linear Baselines (Official TabArena \texttt{r0f0})}} \\
+CatBoost (t+e) & Tree & 0.2723 & 0.2599 & $+$70.24\% & 6/6 & 8.17 & -- & -- \\
+LightGBM (t+e) & Tree & 0.2751 & 0.2512 & $+$69.79\% & 6/6 & 8.50 & -- & -- \\
+XGBoost (t+e) & Tree & 0.2742 & 0.2533 & $+$69.96\% & 6/6 & 9.50 & -- & -- \\
+CatBoost (def) & Tree & 0.2810 & 0.2603 & $+$69.25\% & 6/6 & 11.17 & -- & -- \\
+LightGBM (def) & Tree & 0.2990 & 0.2718 & $+$67.00\% & 6/6 & 14.00 & -- & -- \\
+EBM (def) & Tree/GAM & 0.3011 & 0.2943 & $+$67.12\% & 6/6 & 14.17 & -- & -- \\
+RandomForest (def) & Tree & 0.3314 & 0.3837 & $+$64.21\% & 6/6 & 14.50 & -- & -- \\
+LinearModel (def) & Linear & 0.3973 & 0.3691 & $+$56.70\% & 6/6 & 16.50 & -- & -- \\
+\midrule
+\textit{Training Prior / Majority} & \textit{Reference} & \textit{0.9349} & \textit{0.9786} & \textit{0.00\%} & \textit{0/6} & -- & \textit{60.51\%} & \textit{60.48\%} \\
+\midrule\midrule
+\multicolumn{9}{l}{\textit{Zero-Shot Decision Models (\texttt{r0f0}, 6/6 Coverage, $n_{\mathrm{train}} = 0$)}} \\
+H2O-31B & Decision Model & \bestzs{0.9881} & \bestzs{0.8999} & $-$9.00\% & \bestzs{3/6} & 20.50 & 55.29\% & 58.93\% \\
+Mammoth-1 & Decision Model & 0.9896 & 0.9003 & \bestzs{$-$8.83\%} & \bestzs{3/6} & 20.50 & \bestzs{59.15\%} & \bestzs{88.46\%} \\
+StartLux-27B & Decision Model & 0.9965 & 0.9959 & $-$9.09\% & 1/6 & 20.33 & 57.49\% & 87.12\% \\
+Jev-1.14.0 & Decision Model & 1.0103 & 0.9464 & $-$10.93\% & 2/6 & 20.67 & 54.40\% & 44.81\% \\
+Jeff-1.1-Medium & Decision Model & 1.0158 & 0.9255 & $-$12.07\% & 2/6 & 21.00 & 55.60\% & 77.43\% \\
+GLiDE-v1.2 & Decision Model & 1.0179 & 1.0350 & $-$10.80\% & 1/6 & \bestzs{20.00} & 51.99\% & 69.13\% \\
+\bottomrule
+\end{tabular}%
+}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item \textit{Notes:} \% Red.\ vs.\ Prior is the dataset-macro mean relative Log Loss reduction over the training class-prior baseline (negative values indicate worse Log Loss than predicting class priors); \texttt{okay} counts datasets achieving $\ge 10\%$ Log Loss reduction (all 17 supervised baselines tie at 6/6 and are left unshaded). Mean Rank is computed across all 23 evaluated models on the 6 multiclass Core-23 datasets.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+% ==============================================================================
+% TABLE 6: Zero-Shot Decision Models -- Regression (Core-23, 7 Datasets)
+% ==============================================================================
+\begin{table*}[t]
+\centering
+\caption{Global regression results on the Core-23 subset (7 datasets, official \texttt{r0f0} split): specialized zero-shot decision models vs.\ supervised TFMs and tree/linear baselines. \protect\colorbox{bestblue}{\textbf{Bold with blue shading}} denotes the best performing method overall per metric; \textbf{bold only} denotes the best zero-shot decision model.}
+\label{tab:dm_regression_core23}
+\begin{threeparttable}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{ll rrrr ccr}
+\toprule
+Model & Paradigm & Mean RMSE Ratio $\downarrow$ & GMean Ratio $\downarrow$ & Med.\ Ratio $\downarrow$ & Mean Rel.\ Imp.\ $\uparrow$ & $< 1.0$ & \texttt{okay} ($\le 0.90$) & Mean Rank $\downarrow$ \\
+\midrule
+\multicolumn{9}{l}{\textit{Supervised AutoML, TFMs \& Deep Tabular (Official TabArena \texttt{r0f0})}} \\
+AutoGluon 1.5 (4h) & AutoML & \bestoverall{0.3361} & 0.2838 & 0.3485 & \bestoverall{$+$66.39\%} & 7/7 & 7/7 & \bestoverall{2.86} \\
+TabPFN-v2.6 (def) & TFM & 0.3384 & 0.2856 & 0.3427 & $+$66.16\% & 7/7 & 7/7 & 4.14 \\
+RealTabPFN-v2.5 (t+e) & TFM & 0.3365 & \bestoverall{0.2817} & 0.3413 & $+$66.35\% & 7/7 & 7/7 & \bestoverall{2.86} \\
+TabICLv2 (def) & TFM & 0.3426 & 0.2886 & \bestoverall{0.3411} & $+$65.74\% & 7/7 & 7/7 & 4.29 \\
+TabDPT (t+e) & TFM & 0.3406 & 0.2884 & 0.3524 & $+$65.94\% & 7/7 & 7/7 & 5.71 \\
+SAP-RPT-OSS (def) & TFM & 0.3629 & 0.3123 & 0.3546 & $+$63.71\% & 7/7 & 7/7 & 12.29 \\
+LimiX (def) & TFM & 0.3688 & 0.3180 & 0.3476 & $+$63.12\% & 7/7 & 7/7 & 12.57 \\
+RealMLP (t+e) & Deep Tab. & 0.3420 & 0.2904 & 0.3482 & $+$65.80\% & 7/7 & 7/7 & 5.57 \\
+TabM (t+e) & Deep Tab. & 0.3493 & 0.2943 & 0.3545 & $+$65.07\% & 7/7 & 7/7 & 8.14 \\
+\midrule
+\multicolumn{9}{l}{\textit{Supervised Trees \& Linear Baselines (Official TabArena \texttt{r0f0})}} \\
+CatBoost (t+e) & Tree & 0.3503 & 0.3021 & 0.3561 & $+$64.97\% & 7/7 & 7/7 & 7.86 \\
+LightGBM (t+e) & Tree & 0.3526 & 0.3062 & 0.3548 & $+$64.74\% & 7/7 & 7/7 & 7.57 \\
+XGBoost (t+e) & Tree & 0.3552 & 0.3086 & 0.3577 & $+$64.48\% & 7/7 & 7/7 & 10.71 \\
+CatBoost (def) & Tree & 0.3567 & 0.3121 & 0.3556 & $+$64.33\% & 7/7 & 7/7 & 9.71 \\
+LightGBM (def) & Tree & 0.3660 & 0.3189 & 0.3665 & $+$63.40\% & 7/7 & 7/7 & 13.00 \\
+EBM (def) & Tree/GAM & 0.3797 & 0.3409 & 0.3617 & $+$62.03\% & 7/7 & 7/7 & 13.86 \\
+RandomForest (def) & Tree & 0.3844 & 0.3373 & 0.3817 & $+$61.56\% & 7/7 & 7/7 & 14.86 \\
+LinearModel (def) & Linear & 0.5786 & 0.5531 & 0.5116 & $+$42.14\% & 7/7 & 6/7 & 17.14 \\
+\midrule
+\textit{Training-Mean Baseline} & \textit{Reference} & \textit{1.0000} & \textit{1.0000} & \textit{1.0000} & \textit{0.00\%} & \textit{0/7} & \textit{0/7} & -- \\
+\midrule\midrule
+\multicolumn{9}{l}{\textit{Zero-Shot Decision Models (\texttt{r0f0}, 7/7 Coverage, $n_{\mathrm{train}} = 0$)}} \\
+GLiDE-v1.2 & Decision Model & \bestzs{1.0877} & \bestzs{1.0316} & \bestzs{1.0658} & \bestzs{$-$8.77\%} & 2/7 & 2/7 & \bestzs{19.43} \\
+H2O-31B & Decision Model & 1.2095 & 1.0801 & 1.1725 & $-$20.95\% & 2/7 & 2/7 & 20.14 \\
+Jev-1.14.0 & Decision Model & 1.2475 & 1.1392 & 1.1666 & $-$24.75\% & \bestzs{3/7} & 2/7 & 20.00 \\
+Mammoth-1 & Decision Model & 1.2573 & 1.1604 & 1.1821 & $-$25.73\% & \bestzs{3/7} & 2/7 & 20.00 \\
+StartLux-27B & Decision Model & 1.2674 & 1.2261 & 1.1333 & $-$26.74\% & 2/7 & 1/7 & 20.86 \\
+Jeff-1.1-Medium & Decision Model & 1.4846 & 1.3944 & 1.7392 & $-$48.46\% & 2/7 & 2/7 & 22.43 \\
+\bottomrule
+\end{tabular}%
+}
+\begin{tablenotes}[flushleft]
+\footnotesize
+\item \textit{Notes:} RMSE Ratio $= \mathrm{RMSE} / \mathrm{RMSE}_{\text{train-mean}}$ ($< 1.0$ beats the training-mean predictor; $\le 0.90$ satisfies the \texttt{okay} threshold). Mean Rel.\ Imp.\ $= \mathrm{mean}(1 - \text{RMSE Ratio}) \times 100\%$. Mean Rank is computed across all 23 evaluated models on the 7 regression Core-23 datasets (\texttt{AutoGluon 1.5 (4h)} and \texttt{RealTabPFN-v2.5 (t+e)} tie at 2.86). Mass-tied count columns (7/7 among supervised baselines; 2/7 across 5 of 6 decision models for \texttt{okay}) are left unhighlighted.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}

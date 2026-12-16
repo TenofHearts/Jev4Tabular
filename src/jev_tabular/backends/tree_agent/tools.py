@@ -47,7 +47,7 @@ def schemas(allow_python):
     )
     add(
         "tune_tree_model",
-        "Optuna CV. space maps parameter names to arrays of choices.",
+        "Optuna CV. Returns the top 10 trials and n_trials_completed. space maps parameter names to arrays of choices.",
         {**TRAIN, "space": OBJECT, "n_trials": INTEGER, "timeout_seconds": {"type": "number"}},
         ["family"],
     )
@@ -84,7 +84,11 @@ def schemas(allow_python):
         },
         ["handles"],
     )
-    add("list_models", "List recipes, handles and scores.")
+    add(
+        "list_models",
+        "List model summaries. Pass next_offset as offset for more.",
+        {"offset": INTEGER},
+    )
     if allow_python:
         add(
             "run_python",

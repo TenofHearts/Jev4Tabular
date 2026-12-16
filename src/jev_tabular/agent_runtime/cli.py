@@ -11,6 +11,7 @@ import pandas as pd
 
 from . import submission
 from .eda import inspect_dataset
+from .output import bounded_json, list_models, structured_call
 
 DATA = Path("/data")
 ROOT = Path("/work/submission")
@@ -68,7 +69,7 @@ def dispatch(name, args, meta, X, y):
     if name == "inspect_dataset":
         return inspect_dataset(X, y, meta, **args)
     if name == "list_models":
-        return [json.loads(p.read_text()) for p in sorted(Path().glob("[me]_*.json"))]
+        return list_models(meta.get("max_tool_output_chars", 12000), **args)
     if name == "submit_model":
         return submit(args.get("handle"), args.get("notes", ""), meta)
     if name == "run_python":
@@ -82,7 +83,8 @@ def dispatch(name, args, meta, X, y):
                 for key in ("n_trials", "timeout_seconds", "space")
                 if key in args
             }
-            stats["leaderboard"] = models.tune(args, X, y, meta, **search)
+            trials = models.tune(args, X, y, meta, **search)
+            stats.update(n_trials_completed=len(trials), leaderboard=trials[:10])
         return models.train(args, X, y, meta, stats)
     if name == "build_ensemble":
         members = [models.read(h) for h in args.pop("handles")]
@@ -159,8 +161,16 @@ def main(name):
     sys.path.append("/work")
     y = pd.read_parquet(DATA / "y_train.parquet").iloc[:, 0]
     result = dispatch(name, json.load(sys.stdin), meta, X, y)
-    print(json.dumps(result, default=str)[: meta["max_tool_output_chars"]])
+    return bounded_json(result, meta["max_tool_output_chars"])
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    tool = sys.argv[1]
+    if tool in ("_predict", "_export", "_verify"):
+        main(tool)
+    elif tool == "run_python":
+        # Preserve write order before Docker multiplexes stdout and stderr.
+        os.dup2(1, 2)
+        print(main(tool))
+    else:
+        sys.exit(structured_call(lambda: main(tool)))

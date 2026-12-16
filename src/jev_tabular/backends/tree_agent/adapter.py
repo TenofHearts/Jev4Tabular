@@ -75,6 +75,7 @@ class TreeAgentSystemModel:
                 path.write_text(json.dumps(meta))
                 prepare_mount(data)
                 with TrainingSandbox(cfg, self.image, {"/data": data}, self.audit) as box:
+                    box.deadline = deadline
                     bundle = run_agent(self.backend, box, meta, self.trace, deadline, self.progress)
                 source = Path(tmp) / "bundle"
                 extract_bundle(bundle, source, meta)

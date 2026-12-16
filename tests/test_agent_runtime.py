@@ -62,9 +62,10 @@ def test_tune_and_blend(tmp_path, monkeypatch):
     def tool(name, **args):
         return dispatch(name, args, meta, X, y)
 
-    a = tool("tune_tree_model", family="dt", n_trials=2)
+    a = tool("tune_tree_model", family="dt", n_trials=12)
     b = tool("train_tree_model", family="et", params={"n_estimators": 3})
-    assert len(a["leaderboard"]) == 2
+    assert len(a["leaderboard"]) == 10 and a["n_trials_completed"] == 12
+    assert list(a)[:4] == ["handle", "cv_score", "train_score", "fold_scores"]
     for method in ["average", "rank", "logit", "stack"]:
         assert (
             tool("build_ensemble", handles=[a["handle"], b["handle"]], method=method)["cv_score"]
@@ -73,6 +74,7 @@ def test_tune_and_blend(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("family", ["dt", "xgboost", "catboost", "lightgbm"])
+@pytest.mark.filterwarnings("error:X does not have valid feature names, but LGBM:UserWarning")
 def test_missing_fold_class_and_seed(family):
     pytest.importorskip("sklearn" if family == "dt" else family)
     from jev_tabular.agent_runtime.models import TreeModel, make_editable
@@ -194,3 +196,74 @@ def test_rare_binary_auc_cv_and_tuning(minority, tmp_path, monkeypatch):
         assert len(record["fold_scores"]) == minority
         assert np.isfinite(record["cv_score"]) and len(record["leaderboard"]) == 2
     assert (tmp_path / (record["handle"] + ".joblib")).exists()
+
+
+def test_structured_output_limits():
+    from jev_tabular.agent_runtime.output import bounded_json
+
+    nodes = [{"feature": "x", "value": i} for i in range(100)]
+    tree = json.loads(bounded_json(nodes, 150))
+    assert tree["truncated"] and tree["items"] == nodes[: len(tree["items"])]
+    record = {
+        "handle": "m_001",
+        "cv_score": 0.8,
+        "recipe": {"members": [nodes]},
+        "leaderboard": nodes,
+    }
+    text = bounded_json(record, 150)
+    assert len(text) <= 150
+    result = json.loads(text)
+    assert result["truncated"] and result["handle"] == "m_001" and result["cv_score"] == 0.8
+    assert "recipe" not in result
+
+
+def test_model_pages(tmp_path, monkeypatch):
+    from jev_tabular.agent_runtime.output import encode, list_models
+
+    monkeypatch.chdir(tmp_path)
+    for i in range(55):
+        record = {
+            "handle": f"m_{i:03}",
+            "recipe": {"family": "dt"},
+            "cv_score": 0.5,
+            "leaderboard": [1] * 500,
+        }
+        (tmp_path / f"m_{i:03}.json").write_text(json.dumps(record))
+    assert list_models(12000)["next_offset"] == 50
+    handles = []
+    page = list_models(300)
+    while True:
+        assert len(encode(page)) <= 300 and "leaderboard" not in encode(page)
+        handles.extend(m["handle"] for m in page["models"])
+        if page["next_offset"] is None:
+            break
+        page = list_models(300, page["next_offset"])
+    assert handles == [f"m_{i:03}" for i in range(55)]
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_native_diagnostics(fail):
+    import subprocess
+    import sys
+
+    script = """
+import os
+from jev_tabular.agent_runtime.output import structured_call
+def run():
+    os.write(1, b'x' * 50000)
+    os.write(2, b'native warning')
+    print('python diagnostic')
+    if FAIL:
+        raise RuntimeError('final error')
+    return '{"ok":true}'
+raise SystemExit(structured_call(run))
+"""
+    p = subprocess.run(
+        [sys.executable, "-c", script.replace("FAIL", str(fail))], capture_output=True, check=False
+    )
+    assert p.returncode == int(fail) and not p.stderr
+    if fail:
+        assert b"native warning" in p.stdout and p.stdout.endswith(b"RuntimeError: final error\n")
+        assert len(p.stdout) < 12000
+    else:
+        assert json.loads(p.stdout) == {"ok": True}

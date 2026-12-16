@@ -9,6 +9,10 @@ class PredictionValidationError(ValueError):
     """An application-generated validation message safe to show in run outputs."""
 
 
+class SandboxTimeoutError(TimeoutError):
+    """A host-generated sandbox deadline message safe to persist."""
+
+
 class RowPredictionError(ValueError):
     """Some rows failed after every row in the prediction batch was attempted."""
 
@@ -67,7 +71,7 @@ def error_details(error):
     kind = type(error).__name__
     status = getattr(error, 'status', None)
     cause = error.__cause__
-    if isinstance(error, (PredictionValidationError, RowPredictionError)):
+    if isinstance(error, (PredictionValidationError, RowPredictionError, SandboxTimeoutError)):
         message = str(error)
     elif kind == 'TypeSafeAPITimeoutError' or isinstance(error, TimeoutError):
         message = 'API request timed out; the SDK retry policy has stopped retrying.'

@@ -3,6 +3,7 @@
 import importlib
 import json
 import re
+import warnings
 from pathlib import Path
 
 import joblib
@@ -94,8 +95,21 @@ class TreeModel:
         a = X.to_numpy(dtype=float, na_value=np.nan)
         return np.where(np.isnan(a), self.medians, a) if self.medians is not None else a
 
+    def _predict(self, X):
+        matrix = self.transform(X)
+        predict = self.model.predict_proba if self.classes_ else self.model.predict
+        # LightGBM invents feature names even though fit and predict both use arrays.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r"^X does not have valid feature names, but LGBM(?:Classifier|Regressor) "
+                r"was fitted with feature names$",
+                category=UserWarning,
+            )
+            return predict(matrix)
+
     def predict_proba(self, X):
-        local = self.model.predict_proba(self.transform(X)) if self.model is not None else 1.0
+        local = self._predict(X) if self.model is not None else 1.0
         probabilities = np.zeros((len(X), len(self.classes_)))
         probabilities[:, self.columns] = local
         return probabilities
@@ -103,7 +117,7 @@ class TreeModel:
     def predict(self, X):
         if self.classes_:
             return np.asarray(self.classes_)[self.predict_proba(X).argmax(1)]
-        return self.model.predict(self.transform(X))
+        return self._predict(X)
 
 
 def parse_factory(factory):
@@ -235,8 +249,10 @@ def save(model, recipe, stats):
         i += 1
     handle = f"{prefix}_{i:03}"
     joblib.dump(model, handle + ".joblib")
-    record = dict(handle=handle, recipe=recipe, **stats)
-    Path(handle + ".json").write_text(json.dumps(record))
+    priority = ("cv_score", "train_score", "fold_scores", "n_trials_completed")
+    record = {"handle": handle, **{k: stats[k] for k in priority if k in stats}}
+    record.update(recipe=recipe, **stats)
+    Path(handle + ".json").write_text(json.dumps(record, separators=(",", ":")))
     return record
 
 

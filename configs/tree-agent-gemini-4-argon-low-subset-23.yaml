@@ -1,14 +1,15 @@
-# Core 23-dataset tree-agent roster for Gemini 4 Argon (low effort encoded in relay model ID).
+# Core 23-dataset tree-agent roster for Gemini 4 Argon (low reasoning effort).
 model_type: tree-agent
 credential_env: OPENAI_API_KEY
 api:
   endpoint: https://api.token-link.shop/v1
-  model: gemini-4-argon-low
+  model: gemini-4-argon
   protocol: chat_completions
   pin_model_snapshot: false
   timeout: 120
   retries: 8
   options:
+    reasoning_effort: low
     max_completion_tokens: 4096
 agent:
   max_turns: 40

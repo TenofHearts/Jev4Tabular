@@ -3,11 +3,12 @@
 import json
 import subprocess
 import threading
+import time
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ...errors import PredictionValidationError
+from ...errors import PredictionValidationError, SandboxTimeoutError
 
 
 def image_id(image):
@@ -92,7 +93,7 @@ class Sandbox:
 
     def execute(self, argv, timeout, limit, request=b"", *, quiet=False):
         if timeout <= 0:
-            raise TimeoutError("Agent budget exhausted")
+            raise SandboxTimeoutError("Agent budget exhausted")
         # Bound output even for arbitrary Python writing directly to stdout.
         with subprocess.Popen(
             ["docker", "exec", "-i", self.name, *argv],
@@ -123,14 +124,14 @@ class Sandbox:
                 output = proc.stdout.read(limit + 1)
                 if not quiet:
                     # Drain verbose tools without retaining the excess in host memory.
-                    while proc.stdout.read(65536):
-                        pass
-                    output = output[:limit]
+                    while chunk := proc.stdout.read(65536):
+                        output = (output + chunk)[-limit:]
+                    output = output[-limit:]
                 if len(output) > limit:
                     raise PredictionValidationError("Sandbox output limit exceeded")
                 status = proc.wait()
                 if expired.is_set():
-                    raise TimeoutError("Sandbox tool deadline exceeded")
+                    raise SandboxTimeoutError("Sandbox tool deadline exceeded")
                 return status, output
             finally:
                 timer.cancel()
@@ -141,16 +142,38 @@ class Sandbox:
 
 class TrainingSandbox(Sandbox):
     phase = "train"
+    deadline = None
 
     def tool(self, name, args, timeout):
         size = self.config.max_tool_output_chars
+        # Allow TERM, five seconds for KILL, and Docker overhead within the job budget.
+        host_timeout = timeout + 10
+        if self.deadline is not None:
+            host_timeout = min(host_timeout, self.deadline - time.monotonic())
+        if timeout <= 0 or host_timeout <= 0:
+            raise SandboxTimeoutError("Agent wall-clock budget exhausted")
         status, data = self.execute(
-            ["python", "-P", "-m", "jev_tree_tools.cli", name],
-            timeout,
+            [
+                "/usr/bin/timeout", "--signal=TERM", "--kill-after=5", str(timeout),
+                "python", "-u", "-P", "-m", "jev_tree_tools.cli", name,
+            ],
+            host_timeout,
             4 * size + 4096,
             json.dumps(args).encode(),
         )
-        return status == 0, data.decode(errors="replace")[:size]
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise SandboxTimeoutError("Agent wall-clock budget exhausted")
+        if status in (124, 137):
+            return False, (
+                f"Tool timed out after {timeout:g}s; "
+                "use faster parameters or submit an existing model."
+            )
+        text = data.decode(errors="replace")
+        if status or name == "run_python":
+            return status == 0, text[-size:]
+        if len(text) > size:
+            return False, "Structured response exceeds max_tool_output_chars"
+        return True, text
 
     def export(self, timeout):
         limit = self.config.max_bundle_mb * 1024**2

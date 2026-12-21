@@ -16,6 +16,18 @@ class RunError(ValueError):
     """A safe, actionable local run-management error."""
 
 
+def check_output_protocol(config):
+    """Protect root metadata even when the selected jobs do not overlap."""
+    path = Path(config.output_dir) / "metadata.json"
+    if path.is_file():
+        metadata = json.loads(path.read_text())
+        protocol = metadata.get("protocol")
+        if (config.rules_dir or protocol in {"rule-agent-v1", "llm-rules-v1"}) and protocol != config.experiment_protocol:
+            raise RunError(f"Output directory belongs to another protocol ({protocol}): {path.parent}")
+        if config.rules_dir and metadata.get("processing_signature") != processing_signature(config):
+            raise RunError(f"Output processing signature differs: {path}")
+
+
 def job_directory(root, job):
     return Path(root) / 'jobs' / quote(job.dataset, safe='-_') / job.split
 
@@ -79,6 +91,10 @@ def prepare_resume(config, jobs, paths):
     selected = {(str(j.task_id), j.dataset, j.split): j for j in jobs}
     matched = {key: record for key, record in completed_results(paths).items() if key in selected}
     versions = set()
+    if config.rules_dir:
+        from .rules import preflight
+        rules = preflight(config, [selected[key] for key in matched])
+    expected = processing_signature(config) if matched else None
     for key, (marker, result, metadata) in matched.items():
         if (selected[key].problem_type == "regression"
                 and metadata.get("regression_policy") != regression_policy(config)):
@@ -91,9 +107,11 @@ def prepare_resume(config, jobs, paths):
         if previous.get('model_type', 'jev') != config.model_type:
             raise RunError(f'Resume model type differs: {marker}')
         signature = metadata.get('processing_signature')
-        if signature is None and config.model_type in {'llm', 'tree-agent'}:
+        if config.rules_dir and result.get('rules_digest') != rules[key[1:]]['rules_digest']:
+            raise RunError(f'Resume rules_digest differs: {marker}')
+        if signature is None and (config.rules_dir or config.model_type in {'llm', 'tree-agent'}):
             raise RunError(f'Resume processing signature missing: {marker}')
-        if signature is not None and signature != processing_signature(config):
+        if signature is not None and signature != expected:
             raise RunError(f'Resume processing signature differs: {marker}')
         model = metadata['model_identity']['model']
         if (previous['api']['endpoint'] != config.api.endpoint

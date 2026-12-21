@@ -9,6 +9,9 @@ import yaml
 
 from .data import validate_few_shot_options
 
+LLM_BACKENDS = {"llm", "tree-agent", "rule-agent"}
+TREE_ONLY_SETTINGS = {"eval_timeout_seconds", "max_bundle_mb", "cv_folds"}
+RULE_AGENT_DEFAULTS = {"max_turns": 15, "max_wall_seconds": 300}
 LLM_OPTIONS = {"reasoning_effort", "max_completion_tokens", "max_tokens", "service_tier",
                "temperature", "top_p", "seed"}
 LLM_PROTOCOLS = {"chat_completions", "responses"}
@@ -117,6 +120,7 @@ class Selection:
 @dataclass
 class AgentConfig:
     docker_image: str = "jev-tree-agent:v1"
+    max_rule_chars: int = 1000
     max_turns: int = 40
     max_wall_seconds: float = 600
     tool_timeout_seconds: float = 120
@@ -132,7 +136,7 @@ class AgentConfig:
     system_prompt_extra: str = ""
 
     def __post_init__(self):
-        for name in ("max_turns", "pids_limit", "max_tool_output_chars", "max_bundle_mb", "cv_folds"):
+        for name in ("max_rule_chars", "max_turns", "pids_limit", "max_tool_output_chars", "max_bundle_mb", "cv_folds"):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"Invalid agent.{name}")
@@ -166,12 +170,24 @@ class Config:
     max_consecutive_row_failures: int | None = None
     few_shot_strategy: str = "balanced-v1"
     few_shot_seed: int = 0
-    agent: AgentConfig = field(default_factory=AgentConfig)
+    agent: AgentConfig | None = None
+    rules_dir: str | None = None
+    rule_placement: str = "state"
 
     def __post_init__(self):
         from .backends.tfm import PROVIDERS
-        if self.model_type not in {"jev", "llm", "tree-agent", *PROVIDERS}:
+        if self.model_type not in {"jev", *LLM_BACKENDS, *PROVIDERS}:
             raise ValueError("Unknown model_type")
+        if self.agent is None:
+            self.agent = AgentConfig(**RULE_AGENT_DEFAULTS) if self.model_type == "rule-agent" else AgentConfig()
+        if self.rule_placement not in ("state", "instructions"):
+            raise ValueError("rule_placement must be state or instructions")
+        if self.rules_dir is not None and (not isinstance(self.rules_dir, str) or not self.rules_dir.strip()):
+            raise ValueError("rules_dir must be a nonempty path")
+        if self.model_type not in {"jev", *PROVIDERS} and (self.rules_dir or self.rule_placement != "state"):
+            raise ValueError("rules_dir and rule_placement require a decision model")
+        if self.rule_placement == "instructions" and not self.rules_dir:
+            raise ValueError("rule_placement=instructions requires rules_dir")
         if self.model_type == "openai-decisions" and self.api.deployment == "local":
             raise ValueError("OpenAI Decisions has no downloadable local model")
         if self.model_type == "jev" and (
@@ -179,7 +195,7 @@ class Config:
             or self.api.protocol != "systemone"
         ):
             raise ValueError("TFM API settings apply only to TFM backends")
-        if self.model_type in {"llm", "tree-agent"}:
+        if self.model_type in LLM_BACKENDS:
             if self.api.protocol not in {"systemone", *LLM_PROTOCOLS}:
                 raise ValueError("LLM api.protocol must be chat_completions or responses")
             if self.api.protocol == "systemone":
@@ -218,11 +234,11 @@ class Config:
             }:
                 raise ValueError("Invalid api.options.service_tier for Mammoth")
         if self.credential_env is None:
-            self.credential_env = ('LOCAL_LLM_API_KEY' if self.model_type in {'llm', 'tree-agent'} and self.api.deployment == 'local'
+            self.credential_env = ('LOCAL_LLM_API_KEY' if self.model_type in LLM_BACKENDS and self.api.deployment == 'local'
                                    else 'OPENAI_API_KEY')
         if not isinstance(self.credential_env, str) or not self.credential_env.isidentifier():
             raise ValueError("credential_env must be an environment variable name")
-        if self.model_type in {"llm", "tree-agent"}:
+        if self.model_type in LLM_BACKENDS:
             self.batch_size = 1
         if type(self.batch_size) is not int or not 1 <= self.batch_size <= 50:
             raise ValueError("batch_size must be between 1 and 50")
@@ -230,9 +246,9 @@ class Config:
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
-            if self.model_type not in {'llm', 'tree-agent'} and value > ceiling:
+            if self.model_type not in LLM_BACKENDS and value > ceiling:
                 raise ValueError(f"{name} must be between 1 and {ceiling}")
-        if self.model_type not in {'llm', 'tree-agent'} and self.max_question_tokens > self.max_input_tokens:
+        if self.model_type not in LLM_BACKENDS and self.max_question_tokens > self.max_input_tokens:
             raise ValueError("max_question_tokens must not exceed max_input_tokens")
         if type(self.concurrency) is not int or self.concurrency < 1:
             raise ValueError("concurrency must be a positive integer")
@@ -278,16 +294,29 @@ class Config:
 
     @property
     def experiment_protocol(self):
+        if self.rules_dir:
+            return "llm-rules-v1"
+        if self.model_type == "rule-agent":
+            return "rule-agent-v1"
         if self.model_type == "tree-agent":
             return "tree-agent-v1"
         return 'few-shot-v2' if self.few_shot_examples else 'zero-shot-v1'
 
 
-def load_config(path):
+def load_config(path, *, rules_dir=None, rule_placement=None):
     data = yaml.safe_load(Path(path).read_text())
     if not isinstance(data, dict):
         raise TypeError("Configuration must be a YAML mapping")
+    if rules_dir is not None:
+        data["rules_dir"] = rules_dir
+    if rule_placement is not None:
+        data["rule_placement"] = rule_placement
     data["api"] = APIConfig(**data.get("api", {}))
     data["selection"] = Selection(**data.get("selection", {}))
-    data["agent"] = AgentConfig(**data.get("agent", {}))
+    if data.get("model_type") in LLM_BACKENDS and "rule_placement" in data:
+        raise ValueError("rule_placement requires a decision model")
+    if data.get("model_type") != "rule-agent" and "max_rule_chars" in data.get("agent", {}):
+        raise ValueError("agent.max_rule_chars requires model_type: rule-agent")
+    defaults = RULE_AGENT_DEFAULTS if data.get("model_type") == "rule-agent" else {}
+    data["agent"] = AgentConfig(**(defaults | data.get("agent", {})))
     return Config(**data)

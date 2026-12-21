@@ -43,7 +43,7 @@ def predict_batches(classifier, X, output, failures):
                 context['row_index'] = scalar(index)
                 original = classifier.request(dict(zip(classifier.feature_names_in_, values)))
                 # Match the actual question-scoped layout, independently of batch size.
-                key = {'state': {'target_name': classifier.target_name}, 'question': {
+                key = {'state': classifier.shared_state(), 'question': {
                     'instructions': {'task': original['question']['instructions'],
                                      'features': original['state']['features']},
                     'criteria': original['question']['criteria']}}
@@ -68,7 +68,7 @@ def predict_batches(classifier, X, output, failures):
     def send(missing):
         outcomes = []
         began = time.monotonic()
-        shared = estimated_state_tokens(classifier.target_name)
+        shared = estimated_state_tokens(classifier.shared_state())
         sizes = [estimated_question_tokens(request) for _, request, _ in missing]
         ledger = {'row_positions': [c['row_position'] for c, _, _ in missing], 'rows': len(missing),
                   'estimated_input_tokens': shared + sum(sizes),

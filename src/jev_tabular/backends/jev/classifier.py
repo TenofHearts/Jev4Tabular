@@ -14,7 +14,7 @@ from ...storage import PredictionCache
 class JevClassifier(TabularSchema):
     def __init__(self, backend, *, cache_dir="cache/predictions", concurrency=24,
                  target_name="target", instructions="", label_descriptions=None, batch_size=50,
-                 max_input_tokens=60000, max_question_tokens=30000):
+                 max_input_tokens=60000, max_question_tokens=30000, dataset_rules="", rule_placement="state"):
         if type(concurrency) is not int or concurrency < 1:
             raise PredictionValidationError("concurrency must be positive")
         if type(batch_size) is not int or not 1 <= batch_size <= 50:
@@ -32,10 +32,24 @@ class JevClassifier(TabularSchema):
         self.cache = PredictionCache(cache_dir)
         self.concurrency = concurrency
         self.target_name = target_name
+        if rule_placement not in ("state", "instructions"):
+            raise ValueError("Invalid rule_placement")
+        self.dataset_rules = dataset_rules
+        self.rule_placement = rule_placement
         self.instructions = instructions
+        if dataset_rules:
+            suffix = ("Apply the provided dataset_rules when predicting from this row's features."
+                      if rule_placement == "state" else "Dataset rules:\n" + dataset_rules)
+            self.instructions += ("\n" if instructions else "") + suffix
         self.label_descriptions = label_descriptions or {}
         self.records = []
         self._lock = threading.Lock()
+
+    def shared_state(self):
+        state = {"target_name": self.target_name}
+        if self.dataset_rules and self.rule_placement == "state":
+            state["dataset_rules"] = self.dataset_rules
+        return state
 
     def request(self, row):
         criteria = {}
@@ -43,7 +57,7 @@ class JevClassifier(TabularSchema):
             criteria[key] = {"label": label, "meaning": self.label_descriptions.get(label)}
         return {
             "state": {"features": {name: scalar(row[name]) for name in self.feature_names_in_},
-                      "target_name": self.target_name},
+                      **self.shared_state()},
             "question": {"instructions": f"Predict {self.target_name} from this row. "
                          "Select exactly one available class. " + self.instructions,
                          "criteria": criteria},

@@ -3,7 +3,7 @@ import threading
 import uuid
 
 from ...errors import PredictionValidationError
-from .token_limits import MAX_BATCH_ROWS, row_question
+from .token_limits import MAX_BATCH_ROWS, batch_state, row_question
 
 
 class SDKBackend:
@@ -74,15 +74,13 @@ class SDKBackend:
             raise ValueError("A batch must contain at least one row")
         if len(requests) > MAX_BATCH_ROWS:
             raise ValueError("A batch cannot exceed 50 rows")
-        target = requests[0]["state"]["target_name"]
-        if any(request["state"]["target_name"] != target for request in requests):
-            raise ValueError("A batch must share the same target")
+        state = batch_state(requests)
         questions = {
             f"row_{i}": (Score if request.get("question_type") == "score" else Choice)(**{k: v for k, v in row_question(request).items() if k != "type"})
             for i, request in enumerate(requests)
         }
         response = self.client.system_one(
-            state={"target_name": target}, questions=questions,
+            state=state, questions=questions,
             model=self.resolved_model or self.settings.model,
         )
         model = self._accept_model(response.model)

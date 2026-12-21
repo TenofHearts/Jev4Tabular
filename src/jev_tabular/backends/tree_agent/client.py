@@ -8,9 +8,11 @@ from .tools import schemas
 
 
 class AgentBackend(LLMBackend):
+    agent_type = "tree-agent"
+
     @property
     def identity(self):
-        return {**super().identity, "model_type": "tree-agent", "processing": "tree-agent-v1"}
+        return {**super().identity, "model_type": self.agent_type, "processing": f"{self.agent_type}-v1"}
 
     def resolve(self, *, model=None):
         if self.resolution_record is None:

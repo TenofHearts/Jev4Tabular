@@ -70,6 +70,33 @@ class TFMTests(unittest.TestCase):
         return JevClassifier(backend, cache_dir=self.tmp.name, concurrency=1,
                              batch_size=batch_size, target_name='outcome').fit(self.X, ['yes', 'no'])
 
+    def test_rule_placement_on_wire(self):
+        for protocol in ("systemone", "decisions"):
+            backend = self.backend(self.config(protocol=protocol))
+            for processor in (JevClassifier, JevRegressor):
+                for placement in ("state", "instructions"):
+                    for batch in (1, 2):
+                        with self.subTest(protocol=protocol, processor=processor, placement=placement, batch=batch):
+                            model = processor(backend, dataset_rules="rule text", rule_placement=placement,
+                                              batch_size=batch).fit(self.X, [1, 2])
+                            rows = [model.request(row) for _, row in self.X.iterrows()]
+                            if batch == 1:
+                                backend.predict(rows[0])
+                            else:
+                                backend.predict_batch(rows)
+                                rows[1]["state"]["extra"] = True
+                                with self.assertRaisesRegex(ValueError, "shared state"):
+                                    backend.predict_batch(rows)
+                            body = self.calls[-1]
+                            state = json.loads(body["input"]) if "input" in body else body["state"]
+                            self.assertEqual("features" in state, batch == 1)
+                            self.assertEqual(state.get("dataset_rules") == "rule text", placement == "state")
+                            if placement == "state":
+                                self.assertIn("Apply the provided dataset_rules", str(body["questions"]))
+                                self.assertNotIn("dataset_rules in state", str(body["questions"]))
+                            self.assertEqual(str(body["questions"]).count("rule text"),
+                                             batch if placement == "instructions" else 0)
+
     def test_all_provider_configs_and_factory(self):
         seen = set()
         for path in Path('configs/tfm').glob('*.yaml'):

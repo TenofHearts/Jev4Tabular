@@ -536,3 +536,45 @@ the host. Traces can contain training data.
 Run `JEV_DOCKER_TEST=1 uv run --no-sync pytest tests/test_tree_agent_*.py`
 for container checks, a two-job isolation and resume test, and a scripted
 diabetes run. This uses real Docker and TabArena data without an LLM request.
+
+## Reusable training rules
+
+Generate rules once per training split and reuse them with Jev or any TFM
+decision provider. The smoke configs below select the same dataset and split.
+Install the LLM and TabArena extras and use the existing `jev-tree-agent:v1`
+Docker image. The example proposer sends training summaries and tool outputs
+to `api.token-link.shop` using `OPENAI_API_KEY`. Review that endpoint before
+running on sensitive data. The container itself has no network access.
+
+```sh
+uv run jev-tabular generate-rules --config configs/rule-agent-smoke.yaml --dry-run
+uv run jev-tabular generate-rules --config configs/rule-agent-smoke.yaml
+uv run jev-tabular run --config configs/smoke.yaml --rules-dir outputs/rules/smoke --output-dir outputs/jev-rules-smoke
+uv run jev-tabular run --config configs/tfm/glide-1.2-api.yaml --rules-dir outputs/rules/smoke --output-dir outputs/glide-rules-smoke
+```
+
+Use each decision provider's normal credentials. Append `--dry-run` to
+validate coverage before inference. Each selected task and split must have a
+complete, matching `rules.json`. For the larger experiment, generate with
+`configs/rule-agent-subset-23.yaml` and select the same datasets and splits
+in the decision config. Its rules directory is `outputs/rules/subset-23`.
+
+Stage 1 asks TabArena for the official training indices with an empty test
+selection. Only training features, targets and task metadata enter the sandbox.
+The proposer chooses how to analyze them with `inspect_dataset` and
+`run_python`, then calls `submit_rules`. Defaults are 15 turns, 300 seconds
+and 1,000 characters after trimming. Notes and traces remain in the generation
+directory. Treat these files as training data. Check `rules_summary.csv` for
+completed jobs and `summary.json` for failures. Use `--resume` in place to
+retry unfinished jobs. An empty output directory starts fresh. Resume accepts
+the original proposer alias or its resolved snapshot. You can add datasets
+with their own label descriptions while keeping the descriptions for existing
+datasets unchanged.
+
+Stage 2 uses `--rule-placement state` by default, sending the rules once per
+request. Use `--rule-placement instructions` in a separate output directory
+to repeat the rules in every question. This placement requires a rules directory.
+Both settings are also available in
+YAML as `rules_dir` and `rule_placement`. Resume checks generation settings,
+placement and the SHA-256 digest of each reused split. Omitting `rules_dir`
+keeps the original decision prompts and cache keys.

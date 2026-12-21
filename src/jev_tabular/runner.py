@@ -7,7 +7,14 @@ from .backends import decision_policy, processing_signature, regression_policy
 from .data import ROW_SAMPLING, sample_test_rows
 from .errors import blocks_run, error_details
 from .evaluation import evaluate, score_predictions
-from .runs import RunError, job_directory, prepare_resume, resume_directories, write_results
+from .runs import (
+    RunError,
+    check_output_protocol,
+    job_directory,
+    prepare_resume,
+    resume_directories,
+    write_results,
+)
 from .storage import atomic_json
 from .tasks import TABARENA_REVISION, load_task
 
@@ -30,6 +37,10 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
     root = Path(config.output_dir)
     if not resume and root.exists() and any(root.rglob("metadata.json")):
         raise RunError(f"Output already contains a run: {root}. Use --resume or --output-dir.")
+    check_output_protocol(config)
+    if config.rules_dir:
+        from .rules import preflight
+        rules = preflight(config, jobs)
     sources = list(resume_paths)
     if resume and root.exists():
         sources.insert(0, root)
@@ -106,6 +117,9 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                     from autogluon.core.metrics import get_metric
 
                     eval_metric = get_metric(task.eval_metric, problem_type=task.problem_type)
+                    if config.rules_dir:
+                        rule = rules[job.dataset, job.split]
+                        options.update(dataset_rules=rule["rules"], rule_placement=config.rule_placement)
                     options.update(batch_size=config.batch_size, max_input_tokens=config.max_input_tokens,
                                    max_question_tokens=config.max_question_tokens)
                 model = model_factory(
@@ -144,6 +158,8 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                           "evaluated_rows": len(X_test),
                           "fit_seconds": fitted - started, "predict_seconds": predicted - fitted,
                           "total_seconds": time.monotonic() - started, **prediction.statistics}
+                if config.rules_dir:
+                    result.update({k: v for k, v in rule.items() if k != "rules"})
                 if config.few_shot_examples:
                     result.update(model.prediction_processor.example_metadata_)
 

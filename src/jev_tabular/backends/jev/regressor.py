@@ -18,7 +18,7 @@ class JevRegressor(JevClassifier):
         anchors = np.linspace(self.minimum_, self.maximum_, JEV_SCORE_ANCHORS)
         return {"question_type": "score", "regression_policy": REGRESSION_POLICY,
                 "state": {"features": {name: scalar(row[name]) for name in self.feature_names_in_},
-                          "target_name": self.target_name},
+                          **self.shared_state()},
                 "question": {"instructions": f"Predict {self.target_name} in its original units. "
                              "Rate the row using the ordered target-value anchors. " + self.instructions,
                              "criteria": [{"target_value": float(value)} for value in anchors]}}

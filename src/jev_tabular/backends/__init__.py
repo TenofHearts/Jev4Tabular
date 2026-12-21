@@ -1,5 +1,8 @@
 """Small backend factory; persistence and resume belong to the harness."""
 def create_backend(config):
+    if config.model_type == 'rule-agent':
+        from .rule_agent.client import RuleBackend
+        return RuleBackend(config.api, config.credential_env, max_input_tokens=config.max_input_tokens)
     if config.model_type == 'tree-agent':
         from .tree_agent.client import AgentBackend
         return AgentBackend(config.api, config.credential_env, max_input_tokens=config.max_input_tokens)
@@ -16,6 +19,8 @@ def create_backend(config):
 
 
 def create_model(config):
+    if config.model_type == 'rule-agent':
+        raise ValueError("Use generate-rules for rule-agent")
     if config.model_type == 'tree-agent':
         from .tree_agent.adapter import TreeAgentSystemModel
         return TreeAgentSystemModel
@@ -27,12 +32,27 @@ def create_model(config):
 
 
 def processing_signature(config):
-    if config.model_type == 'tree-agent':
+    signature = _base_signature(config)
+    if config.rules_dir:
+        from ..rules import fingerprint, read_metadata
+        signature.update(processing=config.experiment_protocol, rule_placement=config.rule_placement,
+                         rules_fingerprint=fingerprint(read_metadata(config.rules_dir)))
+    return signature
+
+
+def _base_signature(config):
+    if config.model_type in ('tree-agent', 'rule-agent'):
         from dataclasses import asdict
 
+        from ..config import TREE_ONLY_SETTINGS
         from .tree_agent.docker_sandbox import image_id
+        agent = asdict(config.agent)
+        if config.model_type == 'tree-agent':
+            agent.pop('max_rule_chars')  # Preserve existing tree-agent resume signatures.
+        else:
+            agent = {k: v for k, v in agent.items() if k not in TREE_ONLY_SETTINGS}
         return {'processing': config.experiment_protocol, 'image': image_id(config.agent.docker_image),
-                    'agent': asdict(config.agent), 'protocol': config.api.protocol, 'options': config.api.options,
+                    'agent': agent, 'protocol': config.api.protocol, 'options': config.api.options,
                     'pin': config.api.pin_model_snapshot, 'max_input_tokens': config.max_input_tokens}
     if config.model_type == 'llm':
         from .llm import processing_options

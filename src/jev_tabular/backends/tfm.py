@@ -12,6 +12,7 @@ import time
 import httpx
 
 from ..errors import BackendError, PredictionValidationError
+from .jev.token_limits import batch_state
 
 PROVIDERS = {
     "openai-decisions", "h2o-lightning-31b", "h2o-lightning-4b", "jeff-1.1-medium",
@@ -29,6 +30,7 @@ class DecisionBackend:
     def __init__(self, config, *, transport=None):
         self.settings = config.api
         self.provider = config.model_type
+        self.processing = config.experiment_protocol if config.rules_dir else "tfm-zero-shot-v1"
         self.protocol = "decisions" if self.provider == "openai-decisions" else config.api.protocol
         key = os.environ.get(config.credential_env)
         if not key and self.settings.deployment != "local":
@@ -47,7 +49,7 @@ class DecisionBackend:
                 "model": self.resolved_model, "model_type": self.provider,
                 "protocol": self.protocol, "deployment": self.settings.deployment,
                 "revision": self.settings.revision, "options": self.settings.options,
-                "processing": "tfm-zero-shot-v1"}
+                "processing": self.processing}
 
     def _question(self, request, name, *, batch):
         kind = request.get("question_type", "choice")
@@ -148,12 +150,11 @@ class DecisionBackend:
     def _predict(self, requests, *, batch):
         if not requests or len(requests) > 50:
             raise ValueError("A batch must contain 1–50 rows")
-        target = requests[0]["state"]["target_name"]
-        if any(r["state"]["target_name"] != target for r in requests):
-            raise ValueError("A batch must share the same target")
+        state = batch_state(requests)
         names = [f"row_{i}" for i in range(len(requests))]
         questions = [self._question(r, name, batch=batch) for name, r in zip(names, requests)]
-        state = {"target_name": target} if batch else requests[0]["state"]
+        if not batch:
+            state = requests[0]["state"]
         body = {"model": self.settings.model, **self.settings.options}
         if self.provider == "startlux-decision-v1.1":
             body["allow_none"] = False  # Classification requires a listed class.

@@ -19,8 +19,19 @@ def estimated_question_tokens(request):
     return len(wire.encode('utf-8')) + 256
 
 
-def estimated_state_tokens(target):
-    return len(json.dumps({'target_name': target}, ensure_ascii=False).encode('utf-8')) + 1024
+def shared_state(request):
+    return {k: v for k, v in request["state"].items() if k != "features"}
+
+
+def batch_state(requests):
+    state = shared_state(requests[0])
+    if any(shared_state(request) != state for request in requests[1:]):
+        raise ValueError("A batch must share the same target and shared state")
+    return state
+
+
+def estimated_state_tokens(state):
+    return len(json.dumps(state, ensure_ascii=False).encode('utf-8')) + 1024
 
 
 def partition_rows(entries, max_input_tokens, max_question_tokens):
@@ -34,7 +45,7 @@ def partition_rows(entries, max_input_tokens, max_question_tokens):
     total = 0
     for entry in entries:
         request = entry[1]
-        shared = estimated_state_tokens(request['state']['target_name'])
+        shared = estimated_state_tokens(shared_state(request))
         question = estimated_question_tokens(request)
         if current and (len(current) == MAX_BATCH_ROWS or total + question > max_input_tokens
                         or shared + question > max_question_tokens):

@@ -40,6 +40,8 @@ class TreeAgentSystemModel:
         self.trace = []
         self.audit = []
 
+    runtime_module = "jev_tree_tools.cli"
+
     def persist(self):
         atomic_json(self.job / "agent_trace.json", self.trace)
         atomic_json(self.job / "container_audit.json", self.audit)
@@ -74,18 +76,21 @@ class TreeAgentSystemModel:
                 path = data / "task_meta.json"
                 path.write_text(json.dumps(meta))
                 prepare_mount(data)
-                with TrainingSandbox(cfg, self.image, {"/data": data}, self.audit) as box:
-                    box.deadline = deadline
-                    bundle = run_agent(self.backend, box, meta, self.trace, deadline, self.progress)
-                source = Path(tmp) / "bundle"
-                extract_bundle(bundle, source, meta)
-                dest = self.job / "submission"
-                if dest.exists():
-                    shutil.rmtree(dest)
-                shutil.copytree(source, dest)
+                self.train(data, meta, deadline)
             return self
         finally:
             self.persist()
+
+    def train(self, data, meta, deadline):
+        with TrainingSandbox(self.config, self.image, {"/data": data}, self.audit) as box:
+            box.deadline = deadline
+            bundle = run_agent(self.backend, box, meta, self.trace, deadline, self.progress)
+        source = data.parent / "bundle"
+        extract_bundle(bundle, source, meta)
+        dest = self.job / "submission"
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(source, dest)
 
     def predict_result(self, X):
         n = len(X)
@@ -99,11 +104,11 @@ class TreeAgentSystemModel:
             prepare_mount(data)
             prepare_mount(bundle)
             mounts = {"/test_data": data, "/submission": bundle}
-            with EvalSandbox(self.config, self.image, mounts, self.audit) as box:
+            with EvalSandbox(self.config, self.image, mounts, self.audit, self.runtime_module) as box:
                 data = box.predict(self.config.eval_timeout_seconds, 8 * int(np.prod(shape)))
         self.persist()
         values = validate(np.frombuffer(data, dtype="<f8").reshape(shape), n, self.classes)
-        records = [item["request"] for item in self.trace]
+        records = [item["request"] for item in self.trace if "request" in item]
         tokens = Counter()
         for record in records:
             tokens.update(record["usage"])

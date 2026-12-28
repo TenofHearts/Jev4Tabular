@@ -67,7 +67,12 @@ def main(argv=None):
             raise RunError(f"Invalid CLI configuration: {error}") from None
         if args.command == "check-sandbox":
             from .backends.tree_agent.docker_sandbox import check_sandbox
-            print(json.dumps(check_sandbox(config.agent), indent=2))
+            if config.model_type == "hl-agent":
+                from .backends.hl_agent.orchestrator import PROBE, RUNTIME
+                audit = check_sandbox(config.agent, RUNTIME, probe=PROBE)
+            else:
+                audit = check_sandbox(config.agent)
+            print(json.dumps(audit, indent=2))
         elif args.command == "check-config":
             print(json.dumps({"configuration": config.redacted(),
                               "credential_present": bool(os.environ.get("TYPESAFE_API_KEY" if config.model_type == "jev" else config.credential_env))}, indent=2))
@@ -116,6 +121,15 @@ def main(argv=None):
                 raise RunError("Output already contains a run; use --resume or --output-dir")
             pending = [j for j in jobs if (str(j.task_id), j.dataset, j.split) not in reused]
             if args.command == "list-tasks" or args.dry_run:
+                if config.model_type == "hl-agent":
+                    episodes = 1 + config.agent.hl_rounds * config.agent.hl_candidates_per_round
+                    print(json.dumps({"jobs": [j.public() for j in jobs], "pending_jobs": len(pending),
+                                      "completed_jobs_reused": len(reused), "output": config.output_dir,
+                                      "model": config.api.model, "episodes_per_job": episodes,
+                                      "planned_episodes": episodes * len(pending),
+                                      "max_turns_per_episode": config.agent.max_turns,
+                                      "max_wall_seconds_per_episode": config.agent.max_wall_seconds}, indent=2))
+                    return 0
                 if config.model_type in ("tree-agent", "rule-agent"):
                     print(json.dumps({"jobs": [j.public() for j in jobs], "pending_jobs": len(pending),
                                           "completed_jobs_reused": len(reused), "output": config.output_dir,
@@ -148,7 +162,7 @@ def main(argv=None):
                     backend = create_backend(config)
                     if generating and (Path(config.output_dir) / "metadata.json").exists():
                         backend.resolve(model=read_metadata(config.output_dir)["model_identity"]["model"])
-                    elif reused and config.model_type in {"llm", "tree-agent"}:
+                    elif reused and config.model_type in {"llm", "tree-agent", "hl-agent"}:
                         identity = next(iter(reused.values()))[2]["model_identity"]
                         backend.resolve(model=identity["model"])
                     else:

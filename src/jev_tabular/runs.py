@@ -109,7 +109,7 @@ def prepare_resume(config, jobs, paths):
         signature = metadata.get('processing_signature')
         if config.rules_dir and result.get('rules_digest') != rules[key[1:]]['rules_digest']:
             raise RunError(f'Resume rules_digest differs: {marker}')
-        if signature is None and (config.rules_dir or config.model_type in {'llm', 'tree-agent'}):
+        if signature is None and (config.rules_dir or config.model_type in {'llm', 'tree-agent', 'hl-agent'}):
             raise RunError(f'Resume processing signature missing: {marker}')
         if signature is not None and signature != expected:
             raise RunError(f'Resume processing signature differs: {marker}')
@@ -131,7 +131,7 @@ def prepare_resume(config, jobs, paths):
         versions.add(model)
     if len(versions) > 1:
         raise RunError('Resume sources contain different resolved models; choose one run')
-    if versions and config.model_type not in {'llm', 'tree-agent'}:
+    if versions and config.model_type not in {'llm', 'tree-agent', 'hl-agent'}:
         config.api.model = versions.pop()
     return matched
 

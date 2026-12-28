@@ -1,5 +1,8 @@
 """Small backend factory; persistence and resume belong to the harness."""
 def create_backend(config):
+    if config.model_type == 'hl-agent':
+        from .hl_agent.client import HLAgentBackend
+        return HLAgentBackend(config.api, config.credential_env, max_input_tokens=config.max_input_tokens)
     if config.model_type == 'rule-agent':
         from .rule_agent.client import RuleBackend
         return RuleBackend(config.api, config.credential_env, max_input_tokens=config.max_input_tokens)
@@ -19,6 +22,9 @@ def create_backend(config):
 
 
 def create_model(config):
+    if config.model_type == 'hl-agent':
+        from .hl_agent.adapter import HLAgentSystemModel
+        return HLAgentSystemModel
     if config.model_type == 'rule-agent':
         raise ValueError("Use generate-rules for rule-agent")
     if config.model_type == 'tree-agent':
@@ -41,13 +47,15 @@ def processing_signature(config):
 
 
 def _base_signature(config):
-    if config.model_type in ('tree-agent', 'rule-agent'):
+    if config.model_type in ('tree-agent', 'rule-agent', 'hl-agent'):
         from dataclasses import asdict
 
         from ..config import TREE_ONLY_SETTINGS
         from .tree_agent.docker_sandbox import image_id
         agent = asdict(config.agent)
-        if config.model_type == 'tree-agent':
+        if config.model_type != 'hl-agent':
+            agent = {k: v for k, v in agent.items() if not k.startswith('hl_')}
+        if config.model_type != 'rule-agent':
             agent.pop('max_rule_chars')  # Preserve existing tree-agent resume signatures.
         else:
             agent = {k: v for k, v in agent.items() if k not in TREE_ONLY_SETTINGS}
@@ -70,8 +78,8 @@ def _base_signature(config):
 
 
 def regression_policy(config):
-    if config.model_type == 'tree-agent':
-        return {'output': 'finite_float', 'version': 'tree-agent-v1'}
+    if config.model_type in ('tree-agent', 'hl-agent'):
+        return {'output': 'finite_float', 'version': config.experiment_protocol}
     if config.model_type == 'llm':
         from .llm import LLM_REGRESSION_POLICY
         return LLM_REGRESSION_POLICY
@@ -80,8 +88,8 @@ def regression_policy(config):
 
 
 def decision_policy(config):
-    if config.model_type == 'tree-agent':
-        return {'prediction': 'probability_argmax', 'request_layout': 'tree-agent-v1'}
+    if config.model_type in ('tree-agent', 'hl-agent'):
+        return {'prediction': 'probability_argmax', 'request_layout': config.experiment_protocol}
     if config.model_type == 'llm':
         return {'prediction': 'class_choice', 'request_layout': 'llm-json-row-v2'}
     if config.model_type != 'jev':

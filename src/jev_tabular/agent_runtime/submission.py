@@ -11,12 +11,12 @@ FIELDS = ("problem_type", "target_name", "feature_names", "classes", "cv_metric"
 CONTRACT = {"format_version": "tree-agent-bundle-v1", "entrypoint": "model.py:load_model"}
 
 
-def validate_manifest(root, meta):
+def validate_manifest(root, meta, contract=CONTRACT):
     path = root / "manifest.json"
     if path.stat().st_size > 1048576:
         raise ValueError("Manifest too large")
     manifest = json.loads(path.read_text())
-    for key, value in {**CONTRACT, **{k: meta[k] for k in FIELDS}}.items():
+    for key, value in {**contract, **{k: meta[k] for k in FIELDS}}.items():
         if json.dumps(manifest.get(key)) != json.dumps(value):
             raise ValueError(f"Manifest mismatch: {key}")
     if not isinstance(manifest["model_family"], str) or not isinstance(manifest["notes"], str):
@@ -81,11 +81,11 @@ def load(root):
     return load_model(root)
 
 
-def verify(root, meta, X):
+def verify(root, meta, X, contract=CONTRACT):
     import pandas as pd
 
     files(root, meta["max_bundle_mb"] * 1024**2)
-    validate_manifest(root, meta)
+    validate_manifest(root, meta, contract)
     model = load(root)
     sample = X.sample(min(128, len(X)), random_state=meta["seed"])
     predict(model, sample, meta["classes"])
@@ -98,3 +98,4 @@ def verify(root, meta, X):
             probe[col] = probe[col].astype(float)
     probe.iloc[0] = np.nan
     predict(model, probe, meta["classes"])
+    return model

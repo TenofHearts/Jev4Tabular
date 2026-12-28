@@ -95,3 +95,37 @@ class ConfigTaskTests(unittest.TestCase):
                  patch('jev_tabular.backends.create_backend') as backend:
                 self.assertEqual(main(['run', *flags]), 2)
                 backend.assert_not_called()
+
+    def test_hl_agent(self):
+        import json
+        from dataclasses import replace
+
+        from jev_tabular.backends import processing_signature
+        from jev_tabular.storage import digest
+
+        cfg = Config(model_type="hl-agent")
+        self.assertEqual(cfg.experiment_protocol, "hl-agent-v1")
+        self.assertEqual(cfg.agent.docker_image, "jev-hl-agent:v1")
+        replace(cfg, agent=replace(cfg.agent, hl_rounds=0, cv_folds=3))
+        for field, value in (("hl_rounds", -1), ("hl_candidates_per_round", 0), ("hl_candidate_concurrency", 0)):
+            with self.assertRaises(ValueError):
+                replace(cfg, agent=replace(cfg.agent, **{field: value}))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.yaml"
+            for kind in ("tree-agent", "rule-agent"):
+                path.write_text(f"model_type: {kind}\nagent: {{hl_rounds: 1}}")
+                with self.assertRaisesRegex(ValueError, "require model_type"):
+                    load_config(path)
+        for path in Path("configs").glob("hl-agent*.yaml"):
+            with patch("jev_tabular.tasks.discover", return_value=[]), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(["run", "--dry-run", "--config", str(path)]), 0)
+                self.assertEqual(json.loads(out.getvalue())["episodes_per_job"], 3 if "smoke" in path.name else 9)
+        # Canonical hashes from the pre-HL smoke configurations and signatures.
+        with patch("jev_tabular.backends.tree_agent.docker_sandbox.image_id", return_value="fixed"):
+            for name, expected in {
+                "tree": "fae5997b45d676cb79b6c312c90042740af65b3c860ab0c1ce910fa4751d6c7b",
+                "rule": "5589f4145f5650a302f5acc57de38c2ae0e600206501d3b9ed9c851c4de0a50f",
+            }.items():
+                cfg = load_config(f"configs/{name}-agent-smoke.yaml")
+                self.assertEqual(digest(processing_signature(cfg)), expected)

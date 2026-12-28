@@ -9,9 +9,12 @@ import yaml
 
 from .data import validate_few_shot_options
 
-LLM_BACKENDS = {"llm", "tree-agent", "rule-agent"}
+LLM_BACKENDS = {"llm", "hl-agent", "tree-agent", "rule-agent"}
 TREE_ONLY_SETTINGS = {"eval_timeout_seconds", "max_bundle_mb", "cv_folds"}
 RULE_AGENT_DEFAULTS = {"max_turns": 15, "max_wall_seconds": 300}
+HL_AGENT_DEFAULTS = {"docker_image": "jev-hl-agent:v1", "max_turns": 24, "max_wall_seconds": 360,
+                     "tool_timeout_seconds": 90, "max_bundle_mb": 64}
+AGENT_DEFAULTS = {"rule-agent": RULE_AGENT_DEFAULTS, "hl-agent": HL_AGENT_DEFAULTS}
 LLM_OPTIONS = {"reasoning_effort", "max_completion_tokens", "max_tokens", "service_tier",
                "temperature", "top_p", "seed"}
 LLM_PROTOCOLS = {"chat_completions", "responses"}
@@ -120,6 +123,9 @@ class Selection:
 @dataclass
 class AgentConfig:
     docker_image: str = "jev-tree-agent:v1"
+    hl_rounds: int = 2
+    hl_candidates_per_round: int = 4
+    hl_candidate_concurrency: int = 4
     max_rule_chars: int = 1000
     max_turns: int = 40
     max_wall_seconds: float = 600
@@ -179,7 +185,15 @@ class Config:
         if self.model_type not in {"jev", *LLM_BACKENDS, *PROVIDERS}:
             raise ValueError("Unknown model_type")
         if self.agent is None:
-            self.agent = AgentConfig(**RULE_AGENT_DEFAULTS) if self.model_type == "rule-agent" else AgentConfig()
+            self.agent = AgentConfig(**AGENT_DEFAULTS.get(self.model_type, {}))
+        if self.model_type == "hl-agent":
+            for name in ("hl_rounds", "hl_candidates_per_round", "hl_candidate_concurrency"):
+                value = getattr(self.agent, name)
+                minimum = 0 if name == "hl_rounds" else 1
+                if type(value) is not int or value < minimum:
+                    raise ValueError(f"Invalid agent.{name}")
+            if not self.agent.allow_python_tool:
+                raise ValueError("hl-agent requires allow_python_tool")
         if self.rule_placement not in ("state", "instructions"):
             raise ValueError("rule_placement must be state or instructions")
         if self.rules_dir is not None and (not isinstance(self.rules_dir, str) or not self.rules_dir.strip()):
@@ -298,8 +312,8 @@ class Config:
             return "llm-rules-v1"
         if self.model_type == "rule-agent":
             return "rule-agent-v1"
-        if self.model_type == "tree-agent":
-            return "tree-agent-v1"
+        if self.model_type in ("tree-agent", "hl-agent"):
+            return f"{self.model_type}-v1"
         return 'few-shot-v2' if self.few_shot_examples else 'zero-shot-v1'
 
 
@@ -317,6 +331,8 @@ def load_config(path, *, rules_dir=None, rule_placement=None):
         raise ValueError("rule_placement requires a decision model")
     if data.get("model_type") != "rule-agent" and "max_rule_chars" in data.get("agent", {}):
         raise ValueError("agent.max_rule_chars requires model_type: rule-agent")
-    defaults = RULE_AGENT_DEFAULTS if data.get("model_type") == "rule-agent" else {}
+    if data.get("model_type") != "hl-agent" and any(k.startswith("hl_") for k in data.get("agent", {})):
+        raise ValueError("agent.hl_* settings require model_type: hl-agent")
+    defaults = AGENT_DEFAULTS.get(data.get("model_type"), {})
     data["agent"] = AgentConfig(**(defaults | data.get("agent", {})))
     return Config(**data)

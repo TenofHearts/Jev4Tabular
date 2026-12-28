@@ -4,7 +4,7 @@ import json
 import threading
 import time
 from collections import deque
-from concurrent.futures import Future
+from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, wait
 
 from ..errors import PredictionValidationError
 
@@ -16,7 +16,7 @@ def remaining(deadline):
     return left
 
 
-def timed_turn(backend, history, tools, deadline):
+def timed_turn(backend, history, tools, deadline, stop=None):
     # SDK retries and backoff may exceed the HTTP timeout. Only this thread owns Docker.
     future = Future()
 
@@ -26,7 +26,13 @@ def timed_turn(backend, history, tools, deadline):
         except BaseException as exc:  # noqa: BLE001 - relay to the caller
             future.set_exception(exc)
 
+    if stop is not None and stop.done():
+        raise CancelledError
     threading.Thread(target=request, daemon=True).start()
+    if stop is not None:
+        wait((future, stop), timeout=remaining(deadline), return_when=FIRST_COMPLETED)
+        if stop.done():
+            raise CancelledError
     return future.result(timeout=remaining(deadline))
 
 
@@ -52,7 +58,7 @@ def run_episode(
         start = len(history)
         entry = {"turn": turn, "tools": []}
         trace.append(entry)
-        calls, entry["request"] = timed_turn(backend, history, tools, deadline)
+        calls, entry["request"] = timed_turn(backend, history, tools, deadline, getattr(box, "stop", None))
         if not calls:
             history.append({"role": "user", "content": f"Use a tool. Finish with {submission}."})
         for call_id, name, args in calls:

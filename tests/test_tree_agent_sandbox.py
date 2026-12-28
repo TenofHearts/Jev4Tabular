@@ -175,3 +175,30 @@ assert not stat.exists() or stat.read_text().split()[2] == 'Z'
 """
         ok, text = box.tool("run_python", {"code": check}, 10)
         assert ok, text
+
+
+def test_cancel_during_tool(monkeypatch):
+    import subprocess
+    from concurrent.futures import Future
+    from unittest.mock import MagicMock
+
+    from jev_tabular.errors import SandboxTimeoutError
+
+    box = TrainingSandbox(AgentConfig(), "local", {}, [])
+    box.stop = Future()
+    box.stop.add_done_callback(box.interrupt)
+    proc = MagicMock()
+    proc.__enter__.return_value = proc
+    proc.wait.return_value = -9
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: proc)
+
+    def read(size):
+        if not box.stop.done():
+            box.stop.set_result(None)
+        return b""
+
+    proc.stdout.read.side_effect = read
+    with pytest.raises(SandboxTimeoutError, match="Agent stopped"):
+        box.tool("run_python", {}, 5)
+    proc.kill.assert_called_once()
+    assert box._active is None

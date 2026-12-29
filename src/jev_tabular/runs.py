@@ -111,6 +111,11 @@ def prepare_resume(config, jobs, paths):
             raise RunError(f'Resume rules_digest differs: {marker}')
         if signature is None and (config.rules_dir or config.model_type in {'llm', 'tree-agent', 'hl-agent'}):
             raise RunError(f'Resume processing signature missing: {marker}')
+        if (config.model_type == 'hl-agent' and isinstance(signature, dict)
+                and isinstance(signature.get('agent'), dict)
+                and 'hl_candidate_concurrency' in signature['agent']):
+            signature = {**signature, 'agent': {k: v for k, v in signature['agent'].items()
+                                                if k != 'hl_candidate_concurrency'}}
         if signature is not None and signature != expected:
             raise RunError(f'Resume processing signature differs: {marker}')
         model = metadata['model_identity']['model']

@@ -11,11 +11,13 @@ from jev_tabular.config import Config
 
 def test_tournament(tmp_path, monkeypatch):
     messages = []
+    cfg = Config(model_type="hl-agent").agent
+    cfg.hl_candidate_concurrency = 4
     model = SimpleNamespace(
         progress=messages.append,
         job=tmp_path,
         signature=["v1"],
-        config=Config(model_type="hl-agent").agent,
+        config=cfg,
         trace=[],
         audit=[],
         resume=False,
@@ -178,3 +180,91 @@ def test_dispatch():
     assert evaluate() and not evaluate()
     assert send("list_trials") and requests[-1]["_records"] == box.records
     assert send("submit_model", trial="t_001") and box.selected == "t_001"
+
+
+def test_prepare_resume_ignores_legacy_hl_concurrency(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from jev_tabular.backends import processing_signature
+    from jev_tabular.backends.tree_agent import docker_sandbox
+    from jev_tabular.runs import job_directory, prepare_resume
+    from jev_tabular.tasks import TABARENA_REVISION, Job
+
+    monkeypatch.setattr(docker_sandbox, "image_id", lambda _: "sha256:fixed")
+    cfg = Config(model_type="hl-agent")
+    cfg = replace(cfg, agent=replace(cfg.agent, hl_candidate_concurrency=4))
+    job = Job("diabetes", "363629", "r0f0", 0, 0, 256, "binary", "roc_auc", None)
+    sig = processing_signature(cfg)
+    legacy_sig = {**sig, "agent": {**sig["agent"], "hl_candidate_concurrency": 2}}
+    (tmp_path / "metadata.json").write_text(
+        json.dumps(
+            {
+                "configuration": cfg.redacted(),
+                "model_identity": {"model": cfg.api.model},
+                "tabarena_revision": TABARENA_REVISION,
+                "protocol": cfg.experiment_protocol,
+                "processing_signature": legacy_sig,
+            }
+        )
+    )
+    jdir = job_directory(tmp_path, job)
+    jdir.mkdir(parents=True)
+    (jdir / "predictions.json").write_text("{}")
+    (jdir / "requests.json").write_text("[]")
+    (jdir / "result.json").write_text(json.dumps({"status": "complete", "job": job.public()}))
+    reused = prepare_resume(cfg, [job], [tmp_path])
+    assert list(reused) == [(str(job.task_id), job.dataset, job.split)]
+
+
+def test_run_tournament_migrates_legacy_concurrency_checkpoint(tmp_path, monkeypatch):
+    from jev_tabular.storage import digest
+
+    cfg = Config(model_type="hl-agent").agent
+    cfg.hl_rounds = 0
+    new_sig = [{"agent": {"max_turns": cfg.max_turns}}]
+    legacy_sig = [{"agent": {"max_turns": cfg.max_turns, "hl_candidate_concurrency": 2}}]
+    seed_dir = tmp_path / "tournament/seed/seed"
+    (seed_dir / "bundle/submission").mkdir(parents=True)
+    (seed_dir / "bundle/submission/manifest.json").write_text("{}")
+    (seed_dir / "bundle/handoff").mkdir(parents=True)
+    (seed_dir / "bundle/handoff/oof.npz").touch()
+    (seed_dir / "trace.json").write_text("[]")
+    (seed_dir / "audit.json").write_text("[]")
+    marker = seed_dir / "checkpoint.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "id": "seed",
+                "key": "seed/seed",
+                "variant": "seed",
+                "starter": None,
+                "signature": digest(legacy_sig),
+                "parents": {},
+                "attempt": "a1",
+                "cv_score": 0.85,
+                "bundle_bytes": 100,
+            }
+        )
+    )
+    calls = []
+    monkeypatch.setattr(orchestrator, "run_session", lambda *a, **kw: calls.append(a))
+    model = SimpleNamespace(
+        job=tmp_path,
+        signature=new_sig,
+        legacy_concurrency=2,
+        config=cfg,
+        trace=[],
+        audit=[],
+        resume=True,
+        progress=None,
+        persist=lambda: None,
+    )
+    data = tmp_path / "data"
+    data.mkdir()
+    _, summary = orchestrator.run_tournament(model, data, {"cv_metric": "roc_auc"})
+    assert not calls and summary["winner"] == "seed/seed"
+    assert json.loads(marker.read_text())["signature"] == digest(new_sig)
+    # Subsequent resume works even without legacy_concurrency.
+    model.legacy_concurrency = None
+    _, summary2 = orchestrator.run_tournament(model, data, {"cv_metric": "roc_auc"})
+    assert not calls and summary2["winner"] == "seed/seed"

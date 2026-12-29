@@ -1,4 +1,5 @@
 """Run official held-out splits with per-job atomic completion and row-level recovery."""
+import json
 import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -65,6 +66,14 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
     if config.max_rows is not None:
         experiment['row_sampling'] = ROW_SAMPLING
     root.mkdir(parents=True, exist_ok=True)
+    legacy_concurrency = None
+    if resume and config.model_type == "hl-agent" and (root / "metadata.json").is_file():
+        legacy_concurrency = (
+            json.loads((root / "metadata.json").read_text())
+            .get("processing_signature", {})
+            .get("agent", {})
+            .get("hl_candidate_concurrency")
+        )
     experiment["resume_sources"] = [str(p.resolve()) for p in sources if p.resolve() != root.resolve()]
     atomic_json(root / "metadata.json", experiment)
     summary = {"status": "running", "completed": [], "failed": [], "interrupted": [],
@@ -108,7 +117,8 @@ def run(config, jobs, backend, *, task_loader=load_task, model_factory=None, sco
                                    if progress else None}
                     if config.model_type == 'hl-agent':
                         options.update(resume=resume, signature=[experiment["processing_signature"], identity,
-                                                                 config.api.endpoint, TABARENA_REVISION, job.public()])
+                                                                 config.api.endpoint, TABARENA_REVISION, job.public()],
+                                       legacy_concurrency=legacy_concurrency)
                 elif config.model_type == 'llm':
                     options.update(**config.few_shot_options,
                                    row_progress_seconds=config.row_progress_seconds,

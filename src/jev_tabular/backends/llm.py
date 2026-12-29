@@ -18,6 +18,10 @@ LLM_REGRESSION_POLICY = {'version': 'llm-regression-json-v3', 'output': 'finite_
                          'scale_context': 'training_target_range', 'interval_level': 0.8}
 
 
+def is_request_blocked(status, message):
+    return status == 400 and "request blocked" in (message or "").lower()
+
+
 def processing_options(settings):
     # Preserve the legacy zero-shot cache identity while keying prompts by their request bodies.
     signature = {'processing': 'llm-structured-v3',
@@ -269,7 +273,8 @@ class LLMBackend:
             message = ('API request timed out after SDK retries.' if isinstance(error, APITimeoutError)
                        else 'API connection failed after SDK retries.')
         fatal = status == 404 or (status == 400 and code not in {
-            'context_length_exceeded', 'content_policy_violation'})
+            'context_length_exceeded', 'content_policy_violation'}
+            and not is_request_blocked(status, message))
         return BackendError(status, message=message, code=code, param=identifier(error.param),
                             request_id=identifier(getattr(error, 'request_id', None)), fatal=fatal)
 

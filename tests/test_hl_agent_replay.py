@@ -38,6 +38,49 @@ def test_replay_and_contrast(tmp_path):
     assert replay(X, y, y + 1)["residual_quantiles"] == [-1] * 5
 
 
+def test_roc_auc_replay_and_contrast_imbalanced(tmp_path):
+    from jev_tabular.hl_runtime.replay import errors, loss
+
+    # 10% positive imbalance with all probabilities strictly below 0.5.
+    y = np.array([1, 1] + [0] * 18)
+    X = pd.DataFrame({"x": np.arange(len(y), dtype=float)})
+    old_pos = np.array([0.05, 0.25] + [0.10] * 9 + [0.30] * 9)
+    new_pos = np.array([0.40, 0.35] + [0.10] * 9 + [0.20] * 9)
+    old = np.column_stack([1 - old_pos, old_pos])
+    new = np.column_stack([1 - new_pos, new_pos])
+
+    old_loss = loss(y, old, "roc_auc")
+    old_auc = score("roc_auc", y, old)
+    assert old_loss[y == 1].mean() == pytest.approx(1 - old_auc)
+    assert old_loss[y == 0].mean() == pytest.approx(1 - old_auc)
+
+    # Strictly monotone rescaling leaves loss, errors, replay, and contrast invariant.
+    scaled_pos = old_pos**3 * 0.2 + 0.01
+    scaled = np.column_stack([1 - scaled_pos, scaled_pos])
+    assert np.allclose(loss(y, scaled, "roc_auc"), old_loss)
+    assert np.array_equal(
+        errors(y, scaled, 0.5, "roc_auc"), errors(y, old, 0.5, "roc_auc")
+    )
+    assert replay(X, y, scaled, "roc_auc") == replay(X, y, old, "roc_auc")
+
+    diff_path = tmp_path / "auc_diff.npz"
+    scaled_diff_path = tmp_path / "auc_diff_scaled.npz"
+    new_auc = score("roc_auc", y, new)
+    c1 = contrast(y, new, old, new_auc - old_auc, diff_path, metric="roc_auc")
+    new_scaled_pos = new_pos**2 * 0.5 + 0.05
+    new_scaled = np.column_stack([1 - new_scaled_pos, new_scaled_pos])
+    c2 = contrast(y, new_scaled, scaled, new_auc - old_auc, scaled_diff_path, metric="roc_auc")
+    assert c1 == c2
+    assert c1["fixed_count"] > 0 and c1["regressed_count"] == 0
+    with np.load(diff_path) as data:
+        assert data["loss_improvement"].mean() == pytest.approx(new_auc - old_auc)
+
+    # Degenerate all-tied scores predict majority class and return 0.5 ranking loss.
+    tied = np.full((len(y), 2), [0.9, 0.1])
+    assert np.allclose(loss(y, tied, "roc_auc"), 0.5)
+    assert replay(X, y, tied, "roc_auc")["confusion"] == [[18, 0], [2, 0]]
+
+
 @pytest.mark.parametrize("labels", [pd.Categorical(["0", "1"]), [0, None], [0, 2]])
 def test_invalid_labels(labels):
     from jev_tabular.hl_runtime.replay import targets

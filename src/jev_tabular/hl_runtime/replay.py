@@ -42,9 +42,44 @@ def targets(y, classes):
     return idx
 
 
-def loss(y, p):
+def _average_ranks(values):
+    _, inverse, counts = np.unique(values, return_inverse=True, return_counts=True)
+    return (counts.cumsum() - (counts - 1) / 2)[inverse]
+
+
+def _predicted_labels(y, p, metric=None):
+    if metric == "roc_auc" and p.ndim == 2 and p.shape[1] == 2:
+        n_pos = int((y == 1).sum())
+        n_neg = len(y) - n_pos
+        if n_pos == 0 or n_neg == 0:
+            return np.full(len(y), 1 if n_pos else 0, dtype=int)
+        scores = p[:, 1]
+        if scores.min() == scores.max():
+            return np.full(len(y), int(n_pos >= n_neg), dtype=int)
+        q = float(np.quantile(scores, n_neg / len(y)))
+        mask = scores > q if q == scores.min() else scores >= q
+        return mask.astype(int)
+    return p.argmax(1)
+
+
+def loss(y, p, metric=None):
     if p.ndim == 1:
         return abs(p - y)
+    if metric == "roc_auc" and p.shape[1] == 2:
+        pos = y == 1
+        neg = ~pos
+        n_pos = int(pos.sum())
+        n_neg = len(y) - n_pos
+        if n_pos == 0 or n_neg == 0:
+            return np.zeros(len(y), dtype=float)
+        scores = p[:, 1]
+        r = _average_ranks(scores)
+        out = np.empty(len(y), dtype=float)
+        r_pos = _average_ranks(scores[pos])
+        r_neg = _average_ranks(scores[neg])
+        out[pos] = ((len(y) - r[pos]) - (n_pos - r_pos)) / n_neg
+        out[neg] = (r[neg] - r_neg) / n_pos
+        return out
     return -np.log(p[np.arange(len(y)), y].clip(np.finfo(float).eps, 1))
 
 
@@ -59,18 +94,17 @@ def score(metric, y, p):
     n = int(positive.sum())
     if n in (0, len(y)):
         raise ValueError("AUC requires both classes in each fold")
-    _, inverse, counts = np.unique(p[:, 1], return_inverse=True, return_counts=True)
-    ranks = (counts.cumsum() - (counts - 1) / 2)[inverse]
+    ranks = _average_ranks(p[:, 1])
     return float((ranks[positive].sum() - n * (n + 1) / 2) / (n * (len(y) - n)))
 
 
-def errors(y, p, threshold):
-    return p.argmax(1) != y if p.ndim == 2 else loss(y, p) > threshold
+def errors(y, p, threshold, metric=None):
+    return _predicted_labels(y, p, metric) != y if p.ndim == 2 else loss(y, p, metric) > threshold
 
 
-def replay(X, y, p):
-    costs = loss(y, p)
-    wrong = errors(y, p, np.median(costs))
+def replay(X, y, p, metric=None):
+    costs = loss(y, p, metric)
+    wrong = errors(y, p, np.median(costs), metric)
     good = np.flatnonzero(~wrong)
     worst = np.flatnonzero(wrong)
     pairs = []
@@ -97,14 +131,16 @@ def replay(X, y, p):
             "residual_quantiles": np.quantile(y - p, [0, 0.25, 0.5, 0.75, 1]).tolist(),
         }
     matrix = np.zeros((p.shape[1],) * 2, int)
-    np.add.at(matrix, (y, p.argmax(1)), 1)
+    np.add.at(matrix, (y, _predicted_labels(y, p, metric)), 1)
     return {"pairs": pairs, "confusion": matrix.tolist()}
 
 
-def contrast(y, p, old, delta, path):
-    threshold = np.median(loss(y, old))
-    a, b = errors(y, old, threshold), errors(y, p, threshold)
-    diff = loss(y, old) - loss(y, p)
+def contrast(y, p, old, delta, path, metric=None):
+    old_loss = loss(y, old, metric)
+    new_loss = loss(y, p, metric)
+    threshold = np.median(old_loss)
+    a, b = errors(y, old, threshold, metric), errors(y, p, threshold, metric)
+    diff = old_loss - new_loss
     fixed, regressed = a & ~b, b & ~a
     np.savez_compressed(
         path, fixed=fixed, regressed=regressed, both_wrong=a & b, loss_improvement=diff
@@ -216,7 +252,7 @@ def evaluate_policy(X, y, meta, records, factory, name, baseline=None, notes="")
         "name": name,
         "notes": notes,
     }
-    info = replay(X, truth, oof)
+    info = replay(X, truth, oof, metric)
     if baseline is None and START.exists():
         baseline = "starter"
     if baseline is None and records:
@@ -236,6 +272,7 @@ def evaluate_policy(X, y, meta, records, factory, name, baseline=None, notes="")
                 data["predictions"],
                 cv - old["cv_score"],
                 root / f"contrast_{trial}_vs_{baseline}.npz",
+                metric=metric,
             )
     LOG.write_text("".join(json.dumps(r) + "\n" for r in [*records.values(), record]))
     (root / "trial.json").write_text(json.dumps(record))

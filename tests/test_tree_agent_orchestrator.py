@@ -139,3 +139,96 @@ def test_empty_response(protocol, monkeypatch):
             client.turn([], [], 1)
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+def test_request_blocked_retries_then_succeeds(protocol, monkeypatch):
+    pytest.importorskip("openai")
+    import httpx
+
+    from jev_tabular.backends.tree_agent import client as client_mod
+
+    monkeypatch.setattr(client_mod.time, "sleep", lambda _: None)
+    cfg = load_config("configs/tree-agent-smoke.yaml")
+    cfg.api.protocol = protocol
+    cfg.api.retries = 3
+    monkeypatch.setenv(cfg.credential_env, "dummy")
+    client = client_mod.AgentBackend(cfg.api, cfg.credential_env)
+    attempts = []
+
+    def reply(request):
+        attempts.append(json.loads(request.content))
+        if len(attempts) <= 2:
+            return httpx.Response(400, json={"error": {"message": "Request blocked."}})
+        fn = {"name": "inspect_dataset", "arguments": "{}"}
+        result = {"id": "r", "model": "snapshot", "created": 1}
+        if protocol == "responses":
+            result.update(
+                output=[{"type": "function_call", "call_id": "c", **fn}],
+                usage={"input_tokens": 4, "output_tokens": 5},
+            )
+        else:
+            result.update(
+                choices=[
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [{"type": "function", "id": "c", "function": fn}],
+                        },
+                    }
+                ],
+                usage={"prompt_tokens": 4, "completion_tokens": 5},
+            )
+        return httpx.Response(200, json=result)
+
+    client.client = client.client.with_options(
+        http_client=httpx.Client(transport=httpx.MockTransport(reply))
+    )
+    history = [{"role": "user", "content": "hi"}]
+    try:
+        calls, record = client.turn(history, schemas(False)[:1], 30)
+        assert len(attempts) == 3
+        assert len(calls) == 1 and calls[0][1] == "inspect_dataset"
+        assert len(history) == 2
+        assert record["model"] == "snapshot"
+    finally:
+        client.close()
+
+
+def test_request_blocked_exhausted_is_non_fatal_and_other_400_is_fatal(monkeypatch):
+    pytest.importorskip("openai")
+    import httpx
+
+    from jev_tabular.backends.tree_agent import client as client_mod
+    from jev_tabular.errors import BackendError, blocks_run
+
+    monkeypatch.setattr(client_mod.time, "sleep", lambda _: None)
+    cfg = load_config("configs/tree-agent-smoke.yaml")
+    cfg.api.retries = 2
+    monkeypatch.setenv(cfg.credential_env, "dummy")
+
+    for message, expected_attempts, expected_fatal in (
+        ("Request blocked.", 3, False),
+        ("Invalid tool schema", 1, True),
+    ):
+        client = client_mod.AgentBackend(cfg.api, cfg.credential_env)
+        attempts = 0
+
+        def reply(request, msg=message):
+            nonlocal attempts
+            attempts += 1
+            return httpx.Response(400, json={"error": {"message": msg}})
+
+        client.client = client.client.with_options(
+            http_client=httpx.Client(transport=httpx.MockTransport(reply))
+        )
+        try:
+            with pytest.raises(BackendError) as info:
+                client.turn([{"role": "user", "content": "hi"}], schemas(False)[:1], 30)
+            assert attempts == expected_attempts
+            assert info.value.status == 400
+            assert info.value.fatal is expected_fatal
+            assert blocks_run(info.value) is expected_fatal
+        finally:
+            client.close()

@@ -106,6 +106,13 @@ class ConfigTaskTests(unittest.TestCase):
         cfg = Config(model_type="hl-agent")
         self.assertEqual(cfg.experiment_protocol, "hl-agent-v1")
         self.assertEqual(cfg.agent.docker_image, "jev-hl-agent:v1")
+        self.assertEqual(cfg.agent.max_turns, 32)
+        self.assertEqual(cfg.agent.max_wall_seconds, 900)
+        self.assertEqual(cfg.agent.tool_timeout_seconds, 180)
+        self.assertEqual(cfg.agent.hl_candidate_concurrency, 2)
+        self.assertEqual(cfg.agent.memory, "6g")
+        neon_cfg = load_config("configs/hl-agent-gemini-4-neon-subset-23.yaml")
+        self.assertEqual(neon_cfg.agent.max_wall_seconds, 1800)
         replace(cfg, agent=replace(cfg.agent, hl_rounds=0, cv_folds=3))
         for field, value in (("hl_rounds", -1), ("hl_candidates_per_round", 0), ("hl_candidate_concurrency", 0)):
             with self.assertRaises(ValueError):
@@ -116,13 +123,21 @@ class ConfigTaskTests(unittest.TestCase):
                 path.write_text(f"model_type: {kind}\nagent: {{hl_rounds: 1}}")
                 with self.assertRaisesRegex(ValueError, "require model_type"):
                     load_config(path)
-        for path in Path("configs").glob("hl-agent*.yaml"):
-            with patch("jev_tabular.tasks.discover", return_value=[]), \
-                 contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(main(["run", "--dry-run", "--config", str(path)]), 0)
-                self.assertEqual(json.loads(out.getvalue())["episodes_per_job"], 3 if "smoke" in path.name else 9)
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in Path("configs").glob("hl-agent*.yaml"):
+                with patch("jev_tabular.tasks.discover", return_value=[]), \
+                     contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(
+                        main(["run", "--dry-run", "--config", str(path), "--output-dir", str(Path(tmp) / path.stem)]),
+                        0,
+                    )
+                    self.assertEqual(json.loads(out.getvalue())["episodes_per_job"], 3 if "smoke" in path.name else 9)
         # Canonical hashes from the pre-HL smoke configurations and signatures.
         with patch("jev_tabular.backends.tree_agent.docker_sandbox.image_id", return_value="fixed"):
+            hl_c2 = processing_signature(replace(cfg, agent=replace(cfg.agent, hl_candidate_concurrency=2)))
+            hl_c4 = processing_signature(replace(cfg, agent=replace(cfg.agent, hl_candidate_concurrency=4)))
+            self.assertEqual(hl_c2, hl_c4)
+            self.assertNotIn("hl_candidate_concurrency", hl_c2["agent"])
             for name, expected in {
                 "tree": "fae5997b45d676cb79b6c312c90042740af65b3c860ab0c1ce910fa4751d6c7b",
                 "rule": "5589f4145f5650a302f5acc57de38c2ae0e600206501d3b9ed9c851c4de0a50f",

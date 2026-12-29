@@ -55,6 +55,8 @@ def _base_signature(config):
         agent = asdict(config.agent)
         if config.model_type != 'hl-agent':
             agent = {k: v for k, v in agent.items() if not k.startswith('hl_')}
+        else:
+            agent.pop('hl_candidate_concurrency', None)
         if config.model_type != 'rule-agent':
             agent.pop('max_rule_chars')  # Preserve existing tree-agent resume signatures.
         else:

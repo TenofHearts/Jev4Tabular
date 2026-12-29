@@ -11,15 +11,16 @@ api:
     reasoning_effort: medium
     max_completion_tokens: 8192
 agent:
-  max_turns: 24
-  max_wall_seconds: 360
-  tool_timeout_seconds: 90
+  max_turns: 32
+  max_wall_seconds: 900
+  tool_timeout_seconds: 180
   eval_timeout_seconds: 180
+  memory: 6g
   max_bundle_mb: 64
   cv_folds: 5
   hl_rounds: 2
   hl_candidates_per_round: 4
-  hl_candidate_concurrency: 4
+  hl_candidate_concurrency: 2
 selection:
   problem_types: [binary, multiclass, regression]
   splits: [r0f0]

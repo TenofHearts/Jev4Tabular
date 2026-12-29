@@ -143,7 +143,11 @@ def complete_candidate(directory, result):
     return "error" not in result and all((directory / name).is_file() for name in required)
 
 
-def run_stage(model, meta, mounts, number, starter, signature, parents):
+def run_stage(
+    model, meta, mounts, number, starter, signature, parents, valid_signatures=None
+):
+    if valid_signatures is None:
+        valid_signatures = {signature}
     cfg = model.config
     stage = f"round_{number}" if number else "seed"
     count = cfg.hl_candidates_per_round if number else 1
@@ -165,9 +169,12 @@ def run_stage(model, meta, mounts, number, starter, signature, parents):
 
         if model.resume and marker.is_file():
             result = json.loads(marker.read_text())
-            if result["signature"] != signature:
+            if result["signature"] not in valid_signatures:
                 raise PredictionValidationError("HL checkpoint configuration differs")
             if result.get("parents") == parents and complete_candidate(directory, result):
+                if result["signature"] != signature:
+                    result["signature"] = signature
+                    atomic_json(marker, result)
                 logs[index] = (
                     key,
                     json.loads((directory / "trace.json").read_text()),
@@ -238,6 +245,26 @@ def run_stage(model, meta, mounts, number, starter, signature, parents):
 def run_tournament(model, data, meta):
     base = model.job / "tournament"
     signature = digest(model.signature)
+    valid_signatures = {signature}
+    legacy_concurrency = getattr(model, "legacy_concurrency", None)
+    if (
+        legacy_concurrency is not None
+        and isinstance(model.signature, list)
+        and model.signature
+        and isinstance(model.signature[0], dict)
+        and isinstance(model.signature[0].get("agent"), dict)
+    ):
+        legacy_sig = [
+            {
+                **model.signature[0],
+                "agent": {
+                    **model.signature[0]["agent"],
+                    "hl_candidate_concurrency": legacy_concurrency,
+                },
+            },
+            *model.signature[1:],
+        ]
+        valid_signatures.add(digest(legacy_sig))
     summary = {"stages": []}
     winner = seed = None
     for number in range(model.config.hl_rounds + 1):
@@ -249,7 +276,14 @@ def run_tournament(model, data, meta):
                 parents[target] = previous["attempt"]
                 prepare_mount(mounts[target])
         stage = run_stage(
-            model, meta, mounts, number, winner["key"] if winner else None, signature, parents
+            model,
+            meta,
+            mounts,
+            number,
+            winner["key"] if winner else None,
+            signature,
+            parents,
+            valid_signatures,
         )
         # A starter competes only when explicitly submitted. All failures retain the incumbent.
         valid = [r for r in stage["candidates"] if "error" not in r]

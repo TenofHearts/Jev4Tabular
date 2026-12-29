@@ -12,8 +12,9 @@ from .data import validate_few_shot_options
 LLM_BACKENDS = {"llm", "hl-agent", "tree-agent", "rule-agent"}
 TREE_ONLY_SETTINGS = {"eval_timeout_seconds", "max_bundle_mb", "cv_folds"}
 RULE_AGENT_DEFAULTS = {"max_turns": 15, "max_wall_seconds": 300}
-HL_AGENT_DEFAULTS = {"docker_image": "jev-hl-agent:v1", "max_turns": 24, "max_wall_seconds": 360,
-                     "tool_timeout_seconds": 90, "max_bundle_mb": 64}
+HL_AGENT_DEFAULTS = {"docker_image": "jev-hl-agent:v1", "max_turns": 32, "max_wall_seconds": 900,
+                     "tool_timeout_seconds": 180, "max_bundle_mb": 64, "memory": "6g",
+                     "hl_candidate_concurrency": 2}
 AGENT_DEFAULTS = {"rule-agent": RULE_AGENT_DEFAULTS, "hl-agent": HL_AGENT_DEFAULTS}
 LLM_OPTIONS = {"reasoning_effort", "max_completion_tokens", "max_tokens", "service_tier",
                "temperature", "top_p", "seed"}

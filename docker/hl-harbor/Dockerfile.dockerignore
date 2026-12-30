@@ -1,0 +1,7 @@
+**
+!docker/*-harbor/requirements.txt
+!src/jev_tabular/agent_runtime/*.py
+!src/jev_tabular/hl_runtime/*.py
+!src/jev_tabular/*.py
+!src/jev_harbor/*.py
+!src/jev_harbor/skills/*/SKILL.md

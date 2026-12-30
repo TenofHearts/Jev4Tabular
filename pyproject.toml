@@ -11,6 +11,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = ["numpy==2.2.1", "pandas==2.2.3", "PyYAML==6.0.3", "typesafe-sdk==0.7.5", "httpx==0.28.1"]
 
 [project.optional-dependencies]
+harbor = ["harbor==0.32.1.dev202612292217", "pyarrow>=19.0.1", "scikit-learn>=1.6.1", "joblib>=1.4.2"]
 llm = ["openai==2.54.0"]
 tabarena = [
   "tabarena @ git+https://github.com/autogluon/tabarena@f5f2c7ad99f2b61ace44a839aef7bf5b7dd35bc4#subdirectory=packages/tabarena",
@@ -31,3 +32,6 @@ line-length = 100
 
 [tool.uv]
 prerelease = "allow"
+
+[tool.setuptools.package-data]
+jev_harbor = ["skills/*/SKILL.md"]

@@ -578,3 +578,84 @@ Both settings are also available in
 YAML as `rules_dir` and `rule_placement`. Resume checks generation settings,
 placement and the SHA-256 digest of each reused split. Omitting `rules_dir`
 keeps the original decision prompts and cache keys.
+
+## Harbor + Pi for ML and HL
+
+This is a separate runner. Existing `jev-tabular` commands and historical outputs
+use the original backends. Run the following from the repository root with Linux
+containers and Docker Compose. Harbor's Docker egress sidecar needs NET_ADMIN
+and NET_RAW. The Python environment running Harbor must also import `jev_harbor`.
+For a global CLI use `uv tool install harbor==0.32.1.dev202612292217 --with-editable .`.
+The examples use the project environment.
+
+```sh
+uv sync --extra harbor --extra tabarena
+uv run --no-sync pytest tests/test_harbor_*.py
+uv run --no-sync python -m unittest discover -s tests
+uv run --no-sync ruff check src tests
+docker build -f docker/ml-harbor/Dockerfile -t jev-ml-harbor:v1 .
+docker build -f docker/hl-harbor/Dockerfile -t jev-hl-harbor:v1 .
+uv run --no-sync python -m jev_harbor.generate_tasks --mode both \
+  --roster smoke --output-dir harbor_tasks --allowed-hosts api.token-link.shop
+```
+
+Set `OPENAI_API_KEY` in the calling environment. Use a scoped, budget-limited
+key. Pi and its bash tool can access that key and training rows. Each task
+allows only the specified API hosts during the agent phase. The agent checks the
+resolved endpoint and Harbor's active network policy against the hostnames saved
+at task generation. The offline verifier receives test files after that phase.
+Rebuild images after editing container code or skills. Use Harbor's
+`--force-build` after regenerating data or changing base images.
+
+```sh
+export OPENAI_BASE_URL=https://api.token-link.shop/v1
+uv run --no-sync harbor run -p harbor_tasks/ml/diabetes-r0f0 \
+  --agent jev_harbor.agents.pi_ml:PiMLAgent -m custom/gpt-6-astra \
+  --ak reasoning_effort=low
+uv run --no-sync harbor run -p harbor_tasks/hl/diabetes-r0f0 \
+  --agent jev_harbor.agents.pi_hl:PiHLAgent -m custom/gpt-6-astra \
+  --ak reasoning_effort=medium --ak hl_rounds=1 --ak hl_candidates_per_round=2
+uv run --no-sync python -m jev_harbor.export_results jobs/JOB_NAME \
+  --output-dir outputs/harbor-JOB_NAME --cross-check
+```
+
+For native providers unset `OPENAI_BASE_URL`, select `openai/MODEL`,
+`anthropic/MODEL` or `google/MODEL` and supply the corresponding `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY` or `GEMINI_API_KEY`. Regenerate tasks with the matching
+hostnames. Custom endpoints accept `--ak base_url=...`, `--ak api_key_env=NAME`,
+`--ak model_api=openai-responses` (default `openai-completions`),
+`--ak max_tokens=8192`, `--ak supports_developer_role=true` and
+`--ak supports_store=true`. Both compatibility flags default to false.
+The per-session turn limits match the original runs at 40 for ML and 32 for HL.
+Override either with `--ak max_turns=N`.
+
+After auditing the smoke results, generate `--roster subset-23` using the same
+command and run one mode at a time with `-p harbor_tasks/ml` or
+`-p harbor_tasks/hl` and `--n-concurrent N`. Each HL dataset runs a seed and
+two rounds of four candidates. Sessions share a container and Unix account.
+Use `--ak candidate_concurrency=N` for parallel candidates (default 1).
+For each new candidate, the host runs each CV fold in a fresh process and
+refits the audited factory on all training rows. It publishes the verified
+winner after each stage, retaining the incumbent if every candidate fails.
+Completed transcripts are sealed between sessions. The AST audit is a policy check. Run
+only in an isolated environment, since submissions execute arbitrary Python.
+
+Model workers require a Linux Docker host with Landlock enabled on x86-64 or
+arm64. Agent setup checks for support before starting a session. Workers can
+read their bundle, runtime libraries and private scratch space. The verifier
+passes each worker its inputs directly, keeping training files and held-out
+labels out of reach during CV and inference.
+
+Session timeouts default to 600s ML and 900s HL (`--ak session_timeout_sec=N`).
+The generator defaults to `--ml-timeout 660` and `--hl-timeout 9000`. Leave
+headroom above the session budgets for setup, handoffs and verification.
+Regenerate existing tasks to pick up the saved allowlist and data permissions.
+
+Export each single-model, single-mode job to a fresh directory. The exporter
+checks the job-level `result.json` against all trial files and rejects unfinished
+jobs and nonempty destinations. Keep the generated tasks available for
+`--cross-check`, which compares the signed reward with the
+official scorer to 1e-9. Regression RMSE ratio uses the constant training-mean
+predictor. The export preserves original test indices for `scripts/compare_runs.py`.
+Native JSONL, ATIF trajectories and token totals are in the Harbor trial logs.
+Exported `requests.json` is empty because Pi has no Jev request records.

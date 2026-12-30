@@ -13,3 +13,6 @@ build/
 dist/
 docs/
 paper
+
+harbor_tasks/
+jobs/

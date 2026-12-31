@@ -10,12 +10,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libstd
 COPY docker/ml-harbor/requirements.txt /opt/
 RUN pip install --no-cache-dir -r /opt/requirements.txt
 ENV PYTHONHASHSEED=0 PYTHONPATH=/opt PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+    OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 MKL_NUM_THREADS=4 \
     HOME=/work PI_CODING_AGENT_DIR=/tmp/pi-agent PI_OFFLINE=1 JEV_MODE=ml
 COPY src/jev_tabular/data.py src/jev_tabular/errors.py src/jev_tabular/prediction.py \
      src/jev_tabular/evaluation.py /opt/jev_tabular/
 COPY src/jev_tabular/hl_runtime/ /opt/jev_tabular/hl_runtime/
 COPY src/jev_harbor/__init__.py src/jev_harbor/cli_common.py src/jev_harbor/cli_ml.py \
-     src/jev_harbor/isolation.py src/jev_harbor/verifier.py /opt/jev_harbor/
+     src/jev_harbor/atomic.py src/jev_harbor/isolation.py src/jev_harbor/verifier.py /opt/jev_harbor/
 COPY src/jev_tabular/agent_runtime/ /opt/jev_tabular/agent_runtime/
 RUN ln -s /opt/jev_tabular/agent_runtime /opt/jev_tree_tools
 COPY src/jev_harbor/skills/ml-modeling/ /opt/pi-agent/skills/ml-modeling/

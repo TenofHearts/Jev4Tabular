@@ -28,10 +28,9 @@ strategies in ideas.md. Describe how each decides and where it would disagree wi
 After two tuning rounds on one structure, pause. Identify a shared assumption, design a test
 that could refute it and state how each outcome would change your next experiment.
 After each new best, try pruning or merging rules and retest affected rows for regressions.
-Write freeze.md before final refit
-and report.md with results, rejected hypotheses, fitting method and any structural gray areas.
-Finish early with jev-hl submit --trial t_XXX to refit on all training rows with seed 0.
-Allow time for refit and verification.
+Record the chosen policy in freeze.md and document results, rejected hypotheses,
+fitting method and any structural gray areas in report.md.
+Allow time for each full-data refit with seed 0 and verification.
 
 ## Commands and handoff
 
@@ -42,8 +41,11 @@ X_train.parquet and y_train.parquet files in /data. Use bash for these commands.
 - `jev-hl eval-policy --factory policy:make --name reference [--baseline starter] [--notes TEXT]`
   A baseline can also be an earlier trial such as t_001.
 - `jev-hl list-trials` reads the local trials/ledger.json.
-- `jev-hl submit --trial t_001 [--notes TEXT]` refits, audits and verifies.
-  This writes ./submission and ./handoff. Stop after successful submission.
+- Submit your first verified working policy early with `jev-hl submit --trial t_XXX [--notes TEXT]`.
+  Update freeze.md and report.md before each submission. Submit again whenever
+  a trial achieves a strictly better CV score. The command refits, audits and
+  verifies the policy before replacing ./submission and ./handoff.
+  Stop when CV gains plateau.
 
 In later rounds read /start/submission/manifest.json for the verified score.
 Inspect /start/handoff for source, reports and oof.npz. Copy sources locally to

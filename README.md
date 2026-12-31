@@ -604,8 +604,9 @@ key. Pi and its bash tool can access that key and training rows. Each task
 allows only the specified API hosts during the agent phase. The agent checks the
 resolved endpoint and Harbor's active network policy against the hostnames saved
 at task generation. The offline verifier receives test files after that phase.
-Rebuild images after editing container code or skills. Use Harbor's
-`--force-build` after regenerating data or changing base images.
+After rebuilding `jev-ml-harbor:v1` or `jev-hl-harbor:v1`, add `--force-build` to
+the next `harbor run` for the affected tasks to refresh their thin task images.
+Do the same after regenerating task data.
 
 ```sh
 export OPENAI_BASE_URL=https://api.token-link.shop/v1

@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import shutil
 import sys
 import time
@@ -15,27 +14,18 @@ import pandas as pd
 from jev_tabular.agent_runtime import submission as bundle
 from jev_tabular.hl_runtime import audit, replay, submission
 
+from .atomic import publish_pair
 from .isolation import allow_runner, check_manifest, execute, snapshot
 
 
 def publish(verified, work):
     """Replace each whole directory, keeping a gradeable submission during swaps."""
-    import ctypes
-
     with TemporaryDirectory(dir=work) as tmp:
+        stage = Path(tmp)
         for name in ("submission", "handoff"):
-            new, current = Path(tmp) / name, work / name
-            shutil.copytree(verified / name, new)
-            new.chmod(0o700)
-            if not current.exists():
-                new.rename(current)
-                continue
-            # Linux renameat2(RENAME_EXCHANGE) atomically swaps nonempty trees.
-            libc = ctypes.CDLL(None, use_errno=True)
-            at_fdcwd, exchange = -100, 2
-            if libc.renameat2(at_fdcwd, os.fsencode(new), at_fdcwd, os.fsencode(current), exchange):
-                code = ctypes.get_errno()
-                raise OSError(code, os.strerror(code))
+            shutil.copytree(verified / name, stage / name)
+            (stage / name).chmod(0o700)
+        publish_pair(stage, work)
 
 
 def replay_and_refit(root, meta, X, y):

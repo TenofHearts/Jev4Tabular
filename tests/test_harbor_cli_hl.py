@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from jev_harbor import cli_hl
+from jev_harbor import atomic, cli_hl
 from jev_harbor.cli_common import run
 from jev_harbor.reverify import publish, reverify
 from jev_harbor.verifier import verify
@@ -44,6 +44,73 @@ def candidate(harbor_split, capfd):
     Path("ideas.md").write_text("prior")
     assert call("submit", "--trial", "t_001")["present_artifacts"] == ["ideas.md"]
     return harbor_split
+
+
+def test_anytime_submit(candidate, capfd, tmp_path, monkeypatch):
+    c = candidate
+
+    def call(*args, expected=0):
+        status = run(cli_hl.parser(), cli_hl.dispatch, args)
+        output = capfd.readouterr()
+        assert status == expected, output
+        assert cli_hl.submission.ROOT == Path("submission")
+        assert cli_hl.submission.HANDOFF == Path("handoff")
+        assert not list(c.work.glob(".hl_submit_*"))
+        return json.loads(output.out)
+
+    def contents():
+        return {
+            p: p.read_bytes()
+            for name in ("submission", "handoff")
+            for p in Path(name).rglob("*")
+            if p.is_file()
+        }
+
+    first = contents()
+    Path("policy.py").write_text(
+        POLICY.replace("[1-self.q, self.q]", "[0., 1.] if len(X)==1 else [1., 0.]")
+    )
+    Path("ideas.md").write_text("revised")
+    Path("report.md").write_text("new report")
+    broken = call("eval-policy", "--factory", "policy:make", "--name", "batch-dependent")
+    assert broken["trial"] == "t_003"
+    assert "error" in call("submit", "--trial", "t_003", expected=1)
+    assert contents() == first
+    starter = tmp_path / "first"
+    assert reverify(c.meta, c.data, c.work, verified_dir=starter)["cv_score"] == 0.5
+
+    (starter / "submission/artifacts/model.joblib").write_bytes(b"invalid")
+    monkeypatch.setattr(cli_hl.submission, "START", starter / "handoff")
+    assert "error" in call("submit", "--trial", "starter", expected=1)
+    assert cli_hl.submission.START == starter / "handoff"
+    assert contents() == first
+
+    assert call("submit", "--trial", "t_002")["trial"] == "t_002"
+    assert json.loads(Path("submission/manifest.json").read_text())["trial"] == "t_002"
+    assert Path("handoff/ideas.md").read_text() == "revised"
+    assert Path("handoff/report.md").read_text() == "new report"
+    assert Path("handoff/policy.py").read_text() == POLICY
+    assert reverify(c.meta, c.data, c.work, verified_dir=tmp_path / "second")["cv_score"] == 0.5
+
+
+def test_rollback_when_second_exchange_fails(tmp_path, monkeypatch):
+    stage, work = tmp_path / "stage", tmp_path / "work"
+    for base in (stage, work):
+        for name in ("submission", "handoff"):
+            (base / name).mkdir(parents=True)
+            (base / name / "version").write_text(base.name)
+    swap = atomic.swap
+
+    def fail_submission(new, current):
+        if current == work / "submission":
+            raise OSError("exchange failed")
+        swap(new, current)
+
+    monkeypatch.setattr(atomic, "swap", fail_submission)
+    with pytest.raises(OSError, match="exchange failed"):
+        atomic.publish_pair(stage, work)
+    for name in ("submission", "handoff"):
+        assert (work / name / "version").read_text() == "work"
 
 
 def test_independent_replay_and_starter(candidate, tmp_path):

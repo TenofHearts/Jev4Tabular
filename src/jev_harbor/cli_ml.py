@@ -4,9 +4,11 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from jev_tabular.agent_runtime import cli, submission
 
+from .atomic import staged_verification, swap
 from .cli_common import Parser, run, training
 
 TOOLS = {
@@ -58,12 +60,28 @@ def parser():
     return p
 
 
+def submit_handle(handle, meta, notes=""):
+    current = cli.ROOT
+    with TemporaryDirectory(prefix=".submission_staging_", dir=current.parent) as tmp:
+        stage = Path(tmp)
+        try:
+            cli.ROOT = stage / "submission"
+            with staged_verification(cli, "ml", stage):
+                result = cli.submit(handle, notes, meta)
+        finally:
+            cli.ROOT = current
+        swap(stage / "submission", current)
+        return result
+
+
 def dispatch(command, args, meta):
     X, y = training()
     if command == "verify":
         submission.verify(cli.ROOT, meta, X)
         return {"verified": True}
     sys.path.append(str(Path.cwd()))
+    if command == "submit" and args.get("handle"):
+        return submit_handle(meta=meta, **args)
     return cli.dispatch(TOOLS[command], args, meta, X, y)
 
 

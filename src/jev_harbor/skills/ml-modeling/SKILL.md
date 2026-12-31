@@ -39,8 +39,10 @@ Run these commands via bash. Use returned handles (e.g. m_001) and next_offset f
 - `jev-ml ensemble --handles H1,H2 --weights 0.6,0.4 --method average`
   Methods include average, logit, rank and stack. Weights are optional.
 - `jev-ml list-models [--offset N]`
-- `jev-ml submit --handle H --notes "rationale"` creates and verifies /work/submission.
-  Stop once your final submission succeeds.
+- Submit a verified baseline early with `jev-ml submit --handle H --notes "rationale"`.
+  Submit again whenever a model achieves a strictly better CV score.
+  `jev-ml submit --handle H` verifies the new bundle before replacing /work/submission.
+  Stop when CV gains plateau.
 
 For custom Python, put everything under /work/submission. model.py defines
 load_model(bundle_dir) taking a Path and returning a self-contained estimator.

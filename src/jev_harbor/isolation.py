@@ -172,6 +172,10 @@ def execute(root, meta, mode, action, deadline, features=None, *, X=None, y=None
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "HOME": "/nonexistent",
     }
+    # Preserve the image's CPU limits in the otherwise clean worker environment.
+    for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        if key in os.environ:
+            env[key] = os.environ[key]
     cmd = [sys.executable, "-sP", "-m", "jev_harbor.isolation", action, mode]
     public = {key: meta[key] for key in (*bundle.FIELDS, "seed", "max_bundle_mb")}
     classes = meta["classes"]

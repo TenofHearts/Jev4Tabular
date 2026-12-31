@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from jev_tabular.agent_runtime.eda import inspect_dataset
 from jev_tabular.hl_runtime import replay, submission
 
+from .atomic import publish_pair, staged_verification
 from .cli_common import DATA, Parser, run, training
 
 LEDGER = Path("trials/ledger.json")
@@ -34,6 +35,33 @@ def parser():
     return p
 
 
+def submit_trial(X, y, meta, records, trial, notes=""):
+    work = Path.cwd()
+    with TemporaryDirectory(prefix=".hl_submit_staging_", dir=work) as tmp:
+        stage = Path(tmp).relative_to(work)
+        root, handoff, starter = submission.ROOT, submission.HANDOFF, submission.START
+        try:
+            submission.ROOT = stage / "submission"
+            submission.HANDOFF = stage / "handoff"
+            if trial == "starter":
+                from .isolation import snapshot
+
+                # The runtime copies START.parent / ROOT and START, preserving
+                # modes. Mirror its relative ROOT in a writable private copy.
+                submission.START = stage / "starter" / "handoff"
+                source = submission.START.parent / submission.ROOT
+                source.parent.mkdir(parents=True)
+                limit = meta["max_bundle_mb"] * 1024**2
+                snapshot(starter.parent / "submission", source, limit)
+                snapshot(starter, submission.START, limit)
+            with staged_verification(submission, "hl", stage):
+                result = submission.submit_model(X, y, meta, records, trial, notes)
+        finally:
+            submission.ROOT, submission.HANDOFF, submission.START = root, handoff, starter
+        publish_pair(stage, work)
+        return result
+
+
 def dispatch(command, args, meta):
     if command == "_reverify-candidate":
         if os.geteuid() != 0:
@@ -48,26 +76,8 @@ def dispatch(command, args, meta):
     X, y = training()
     if command == "inspect":
         return inspect_dataset(X, y, meta, **args)
-    if command == "submit" and args["trial"] == "starter":
-        # submit_model copies file modes and then updates the local inventory.
-        # Give it writable copies without ever changing /start itself.
-        from .isolation import snapshot
-
-        starter = submission.START
-        with TemporaryDirectory() as tmp:
-            for directory in ("submission", "handoff"):
-                snapshot(
-                    starter.parent / directory,
-                    Path(tmp) / directory,
-                    meta["max_bundle_mb"] * 1024**2,
-                )
-            submission.START = Path(tmp) / "handoff"
-            try:
-                return submission.submit_model(X, y, meta, records, **args)
-            finally:
-                submission.START = starter
     if command == "submit":
-        return submission.submit_model(X, y, meta, records, **args)
+        return submit_trial(X, y, meta, records, **args)
     result = replay.evaluate_policy(X, y, meta, records, **args)
     trial = result["trial"]
     records[trial] = json.loads((LEDGER.parent / trial / "trial.json").read_text())

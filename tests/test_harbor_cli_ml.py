@@ -1,9 +1,49 @@
 import json
+from pathlib import Path
 
 import pytest
 
 from jev_harbor import cli_ml
 from jev_harbor.cli_common import run
+
+
+def test_anytime_submit(harbor_split, capfd):
+    pytest.importorskip("sklearn")
+    import joblib
+
+    root = harbor_split.work / "submission"
+
+    def call(*args, expected=0):
+        status = run(cli_ml.parser(), cli_ml.dispatch, args)
+        output = capfd.readouterr()
+        assert status == expected, output
+        assert cli_ml.cli.ROOT == root
+        assert not list(root.parent.glob(".submission_*"))
+        return json.loads(output.out)
+
+    def contents():
+        return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    assert call("train", "--family", "dt")["handle"] == "m_001"
+    assert call("train", "--family", "et", "--params", '{"n_estimators":2}')["handle"] == "m_002"
+    assert call("submit", "--handle", "m_001", "--notes", "first")["submitted"]
+    first = contents()
+    # A readable joblib passes the handle lookup, then fails the staged prediction probe.
+    Path("m_003.json").write_bytes(Path("m_001.json").read_bytes())
+    joblib.dump({}, "m_003.joblib")
+    assert "error" in call("submit", "--handle", "m_003", expected=1)
+    assert contents() == first
+    assert call("verify")["verified"]
+
+    (root / "old.txt").write_text("belongs only to the first model")
+    assert call("submit", "--handle", "m_002", "--notes", "second")["submitted"]
+    assert not (root / "old.txt").exists()
+    assert json.loads((root / "manifest.json").read_text())["notes"] == "second"
+    assert (root / "artifacts/model.joblib").read_bytes() == Path("m_002.joblib").read_bytes()
+    second = contents()
+    assert call("submit")["submitted"]
+    assert contents() == second
+    assert call("verify")["verified"]
 
 
 def test_train_edit_and_submit(harbor_split, capfd):

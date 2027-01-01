@@ -102,8 +102,9 @@ USER agent
     destination = (
         "Submit in /work/submission."
         if mode == "ml"
-        else "Submit in ./submission in your session directory. The tournament host "
-        "copies the winner to /work/submission."
+        else "Submit via `jev-hl submit --trial t_XXX` in your session directory; "
+        "never create ./submission manually. The tournament host copies the winner "
+        "to /work/submission."
     )
     (task / "instruction.md").write_text(f"""Build a {job.problem_type} predictor using only /data.
 {goal} {job.metric} with seeded 5-fold CV on {len(X)} rows and {X.shape[1]} features.

@@ -124,6 +124,7 @@ def restrict_filesystem(root, scratch):
             "/etc/group",
             "/etc/nsswitch.conf",
             "/dev/urandom",
+            "/proc/self/maps",
         ):
             if os.path.exists(path):
                 allow(path, read)

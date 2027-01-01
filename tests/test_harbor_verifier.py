@@ -172,3 +172,38 @@ def test_snapshot_ignores_restrictive_umask(tmp_path):
     for directory in (dest, dest / "nested"):
         assert directory.stat().st_mode & 0o777 == 0o755
     assert (dest / "nested/file").stat().st_mode & 0o777 == 0o644
+
+
+def test_landlock_allows_proc_self_maps_for_threadpoolctl(harbor_split, tmp_path):
+    c = harbor_split
+    root = c.work / "submission"
+    root.mkdir()
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {
+                **c.meta,
+                **submission.CONTRACT,
+                "cv_score": None,
+                "notes": "",
+                "model_family": "example",
+            }
+        )
+    )
+    (root / "model.py").write_text("""
+import numpy as np
+class Model:
+    classes_ = [0, 1]
+    def predict_proba(self, X):
+        assert open("/proc/self/maps", "rb").read(1)
+        try:
+            open("/proc/self/environ", "rb").close()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("/proc/self/environ should be blocked")
+        return np.tile([0.5, 0.5], (len(X), 1))
+def load_model(bundle_dir):
+    return Model()
+""")
+    result = verify("ml", root, c.tests, tmp_path / "verifier", c.data)
+    assert result["valid"] == 1 and result["reward"] == 0.5

@@ -5,10 +5,13 @@ description: Design and test a single tabular hypothesis using seeded CV, replay
 
 ## Checkpoint before continuing
 
-In the seed session, run `jev-hl submit --trial t_001` immediately after the
-first successful evaluation. In later rounds, checkpoint your first improvement
-over the starter. Submit again whenever you beat your submitted CV score.
-Do this before more experiments or writing freeze.md and report.md.
+In the seed session, keep initial EDA brief, evaluate a simple working baseline
+via `jev-hl eval-policy` early (within the first 2-3 minutes), and run
+`jev-hl submit --trial t_001` immediately after the first successful evaluation.
+In later rounds, checkpoint your first improvement over the starter. Submit
+again whenever you beat your submitted CV score. Do this before more
+experiments or writing freeze.md and report.md. Never create `./submission`
+manually; always publish through `jev-hl submit`.
 
 Evaluation alone does not test deployment. If submission fails, fix the policy
 and retry. Define estimator classes at module level so joblib can serialize

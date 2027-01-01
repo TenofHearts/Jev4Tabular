@@ -25,6 +25,22 @@ def allow_runner(stage):
         stage.chmod(0o750)
 
 
+def snapshot_file(source, dest, limit, *, dir_fd=None):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(source, flags, dir_fd=dir_fd), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Invalid bundle file")
+        if info.st_size > limit:
+            raise ValueError("Bundle too large")
+        with dest.open("xb") as output:
+            shutil.copyfileobj(stream, output)
+            os.fchmod(output.fileno(), 0o644)
+        if dest.stat().st_size != info.st_size:
+            raise ValueError("File changed during copy")
+        return info.st_size
+
+
 def snapshot(source, dest, limit):
     """Copy regular files only. Never follow an agent-replaced link, even during copy."""
     bundle.files(source, limit)
@@ -36,20 +52,10 @@ def snapshot(source, dest, limit):
         for name in dirs:
             (target / name).mkdir()
         for name in names:
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as stream:
-                info = os.fstat(stream.fileno())
-                count += 1
-                limit -= info.st_size
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    raise ValueError("Invalid bundle file")
-                if limit < 0 or count > 4096:
-                    raise ValueError("Bundle too large")
-                with (target / name).open("xb") as output:
-                    shutil.copyfileobj(stream, output)
-                    os.fchmod(output.fileno(), 0o644)
-                if (target / name).stat().st_size != info.st_size:
-                    raise ValueError("File changed during copy")
+            count += 1
+            if count > 4096:
+                raise ValueError("Bundle too large")
+            limit -= snapshot_file(name, target / name, limit, dir_fd=fd)
 
 
 def check_manifest(root, meta, mode):

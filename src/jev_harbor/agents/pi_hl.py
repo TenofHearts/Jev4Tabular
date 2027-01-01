@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import time
 
 from harbor.agents.installed.base import (
     AgentAuthenticationError,
@@ -17,11 +18,12 @@ from pydantic import Field
 
 from jev_tabular.backends.hl_agent.prompts import ORIGINAL, REVISED, TASKS, portfolio
 
+from .. import HL_PROTOCOL
 from .pi_common import InstalledPi, Options, upload
 
 
 class HLOptions(Options):
-    max_turns: int | None = Field(default=32, ge=1)
+    max_turns: int | None = Field(default=None, ge=1)
     hl_rounds: int = Field(default=2, ge=0)
     hl_candidates_per_round: int = Field(default=4, ge=1)
     candidate_concurrency: int = Field(default=1, ge=1)
@@ -32,6 +34,10 @@ def prompt(instruction, number, variant):
     lines = [
         instruction,
         "Follow the hl-hypothesis skill in this working directory.",
+        "Use jev-hl submit immediately after the first CV improvement over the starter."
+        if number
+        else "Run jev-hl submit immediately after the first successful CV evaluation.",
+        "Checkpoint before documentation and continue improving within the time budget.",
         TASKS[variant],
         REVISED if variant == "revised" else ORIGINAL,
     ]
@@ -46,6 +52,30 @@ def prompt(instruction, number, variant):
     return "\n".join(lines)
 
 
+def select_winner(candidates, starter, direction):
+    """Compare independently verified scores. Only implicit choices have a CV floor."""
+    entries = []
+    for candidate in candidates:
+        if "error" in candidate:
+            continue
+        if (
+            starter is not None
+            and candidate["submission_source"] == "fallback"
+            and direction * candidate["cv_score"] >= direction * starter["cv_score"]
+        ):
+            # Keep the recovered trial's own metrics in the log, but compete
+            # with the original starter snapshot, including its size and handoff.
+            candidate["retained_starter_key"] = starter["key"]
+            entries.append(starter)
+        else:
+            entries.append(candidate)
+    return min(
+        entries,
+        key=lambda r: (direction * r["cv_score"], r["bundle_bytes"], r["id"]),
+        default=starter,
+    )
+
+
 class PiHLAgent(InstalledPi):
     mode = "hl"
     options_model = HLOptions
@@ -53,6 +83,14 @@ class PiHLAgent(InstalledPi):
     @staticmethod
     def name():
         return "jev-pi-hl"
+
+    async def prepare(self, environment):
+        result = await self.exec_as_agent(environment, "jev-hl --protocol || echo unsupported")
+        if (result.stdout or "").strip() != HL_PROTOCOL:
+            raise RuntimeError(
+                f"Expected {HL_PROTOCOL}. Rebuild the HL image and regenerate tasks."
+            )
+        return await super().prepare(environment)
 
     async def expose(self, environment, key, target):
         await self.exec_as_root(
@@ -67,15 +105,14 @@ class PiHLAgent(InstalledPi):
         cid = f"cand_{index}" if number else "seed"
         key = f"{stage}/{cid}"
         variant = portfolio(number, index, count)
-        record = {"id": cid, "key": key, "variant": variant}
+        record = {"id": cid, "key": key, "variant": variant, "submission_source": "none"}
         cwd = f"/work/tournament/{key}"
         await self.exec_as_root(environment, f"mkdir {cwd} && chown agent:agent {cwd}")
         try:
             stop = await self.session(
                 environment, prompt(instruction, number, variant), cwd, f"{stage}_{cid}"
             )
-            if stop:
-                record["session_stop"] = stop
+            record["session_stop"] = stop or "stop"
         except (
             ApiError,
             AgentAuthenticationError,
@@ -93,6 +130,7 @@ class PiHLAgent(InstalledPi):
             await self.exec_as_root(environment, f"chown root:root {cwd} && chmod 700 {cwd}")
 
         # The verifier runs candidate code, whose diagnostics are not API errors.
+        started = time.monotonic()
         try:
             command = (
                 f"jev-hl _reverify-candidate --candidate-dir {cwd} "
@@ -102,11 +140,16 @@ class PiHLAgent(InstalledPi):
                 command += " --starter-dir /start"
             result = await self.exec_as_root(environment, command, timeout_sec=verify_timeout)
             checked = json.loads(result.stdout)
-            if not math.isfinite(checked["cv_score"]) or checked["bundle_bytes"] <= 0:
-                raise ValueError("Invalid candidate score or size")
+            if "error" not in checked and (
+                checked.get("submission_source") not in ("explicit", "starter", "fallback")
+                or not math.isfinite(checked["cv_score"])
+                or checked["bundle_bytes"] <= 0
+            ):
+                raise ValueError("Invalid candidate source, score or size")
             record.update(checked)
         except (RuntimeError, ValueError, TimeoutError, KeyError, TypeError) as exc:
             record["error"] = str(exc)
+        record["verification_seconds"] = round(time.monotonic() - started, 3)
         return record
 
     async def run_stage(self, environment, instruction, number, stage, count, verify_timeout):
@@ -139,13 +182,19 @@ class PiHLAgent(InstalledPi):
             "chown root:agent /work && chmod 750 /work && "
             "mkdir -m 755 /work/tournament && mkdir -m 700 /var/lib/jev",
         )
-        summary = {"stages": []}
+        summary = {
+            "protocol": HL_PROTOCOL,
+            "session_timeout_sec": self.options.session_timeout_sec,
+            "max_turns": self.options.max_turns,
+            "verify_timeout_sec": verify_timeout,
+            "stages": [],
+        }
         winner = seed = None
         for number in range(self.options.hl_rounds + 1):
             stage = f"round_{number}" if number else "seed"
             count = self.options.hl_candidates_per_round if number else 1
             if number:
-                await self.expose(environment, winner, "/start")
+                await self.expose(environment, winner["key"], "/start")
             if number == 2:
                 await self.expose(environment, seed, "/seed")
             await self.exec_as_root(environment, f"mkdir -m 755 /work/tournament/{stage}")
@@ -153,19 +202,18 @@ class PiHLAgent(InstalledPi):
             candidates = await self.run_stage(
                 environment, instruction, number, stage, count, verify_timeout
             )
-            valid = [r for r in candidates if "error" not in r]
-            if valid:
-                winner = min(
-                    valid, key=lambda r: (direction * r["cv_score"], r["bundle_bytes"], r["id"])
-                )["key"]
+            starter = winner
+            winner = select_winner(candidates, starter, direction)
+            key = winner["key"] if winner else None
+            if winner is not starter:
                 # Keep the last verified stage gradeable across a later timeout.
                 await self.exec_as_root(
-                    environment, f"python -sP -m jev_harbor.reverify /var/lib/jev/{winner}"
+                    environment, f"python -sP -m jev_harbor.reverify /var/lib/jev/{key}"
                 )
             if not number:
-                seed = winner
-            summary["winner"] = winner
-            summary["stages"].append({"stage": stage, "candidates": candidates, "winner": winner})
+                seed = key
+            summary["winner"] = key
+            summary["stages"].append({"stage": stage, "candidates": candidates, "winner": key})
             await upload(
                 environment,
                 self.environment_logs_dir / "tournament.json",

@@ -95,8 +95,10 @@ def export(job_dir, output_dir, check=False):
         meta = info["task"]
         job = meta["job"]
         model = trial["agent_info"].get("model_info") or {}
+        tournament = source / "agent/tournament.json"
+        stages = read(tournament) if tournament.exists() else {}
         identity = {
-            "protocol": f"harbor-pi-{info['mode']}-v1",
+            "protocol": stages.get("protocol", f"harbor-pi-{info['mode']}-v1"),
             "model_identity": {"model": model.get("name"), "provider": model.get("provider")},
             "tabarena_revision": meta["tabarena_revision"],
         }
@@ -141,9 +143,7 @@ def export(job_dir, output_dir, check=False):
         marker = dest / "result.json"
         if marker.exists():
             raise ValueError(f"Use a fresh export directory. Existing result: {marker}")
-        tournament = source / "agent/tournament.json"
-        if tournament.exists():
-            stages = read(tournament)
+        if stages:
             result["winner"] = stages["winner"]
             atomic_json(dest / "tournament.json", stages)
         atomic_json(dest / "predictions.json", pred.payload(meta["index"]))

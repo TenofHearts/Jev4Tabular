@@ -3,6 +3,23 @@ name: hl-hypothesis
 description: Design and test a single tabular hypothesis using seeded CV, replay and jev-hl.
 ---
 
+## Checkpoint before continuing
+
+In the seed session, run `jev-hl submit --trial t_001` immediately after the
+first successful evaluation. In later rounds, checkpoint your first improvement
+over the starter. Submit again whenever you beat your submitted CV score.
+Do this before more experiments or writing freeze.md and report.md.
+
+Evaluation alone does not test deployment. If submission fails, fix the policy
+and retry. Define estimator classes at module level so joblib can serialize
+them. Handle missing values and unseen categories. A failed attempt leaves the
+last successful submission in place.
+
+Your explicit submission takes precedence. Only if there is no submission at
+session end will the host try to recover a deployable trial in CV order.
+In later rounds a recovered trial must strictly improve on the starter's
+verified CV score. Otherwise the starter competes in its place.
+
 ## Learn by growing a program
 
 Learn by writing and testing a program. Spend the search budget on structure,
@@ -28,7 +45,7 @@ strategies in ideas.md. Describe how each decides and where it would disagree wi
 After two tuning rounds on one structure, pause. Identify a shared assumption, design a test
 that could refute it and state how each outcome would change your next experiment.
 After each new best, try pruning or merging rules and retest affected rows for regressions.
-Record the chosen policy in freeze.md and document results, rejected hypotheses,
+After checkpointing, record the chosen policy in freeze.md and document results, rejected hypotheses,
 fitting method and any structural gray areas in report.md.
 Allow time for each full-data refit with seed 0 and verification.
 
@@ -38,17 +55,17 @@ Stay in the session's initial directory. Read /data/task_meta.json and the
 X_train.parquet and y_train.parquet files in /data. Use bash for these commands.
 
 - `jev-hl inspect [--offset N]`
-- `jev-hl eval-policy --factory policy:make --name reference [--baseline starter] [--notes TEXT]`
-  A baseline can also be an earlier trial such as t_001.
+- `jev-hl eval-policy --factory policy:make --name reference [--baseline t_001] [--notes TEXT]`
+  Omit `--baseline` in the seed round (no `/start` exists yet). In later rounds,
+  `--baseline` defaults to `starter` when `/start` is present, or can be an earlier
+  trial such as `t_001`.
 - `jev-hl list-trials` reads the local trials/ledger.json.
-- Submit your first verified working policy early with `jev-hl submit --trial t_XXX [--notes TEXT]`.
-  Update freeze.md and report.md before each submission. Submit again whenever
-  a trial achieves a strictly better CV score. The command refits, audits and
-  verifies the policy before replacing ./submission and ./handoff.
+- `jev-hl submit --trial t_XXX [--notes TEXT]` refits, audits and verifies the
+  policy before replacing ./submission and ./handoff.
   Stop when CV gains plateau.
 
 In later rounds read /start/submission/manifest.json for the verified score.
 Inspect /start/handoff for source, reports and oof.npz. Copy sources locally to
 edit them. From round two compare with /seed/handoff and /seed/submission too.
-Only this round's entries compete. Use `jev-hl submit --trial starter` to retain
-the starter. Never change other sessions or their files.
+Only this round's entries compete. If no experiment improves on the starter,
+finish with `jev-hl submit --trial starter`. Never change other sessions or their files.

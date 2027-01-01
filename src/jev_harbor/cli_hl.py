@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from jev_tabular.agent_runtime.eda import inspect_dataset
 from jev_tabular.hl_runtime import replay, submission
 
+from . import HL_PROTOCOL
 from .atomic import publish_pair, staged_verification
 from .cli_common import DATA, Parser, run, training
 
@@ -17,6 +18,7 @@ LEDGER = Path("trials/ledger.json")
 
 def parser():
     p = Parser(prog="jev-hl")
+    p.add_argument("--protocol", action="version", version=HL_PROTOCOL)
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser("inspect").add_argument("--offset", type=int, default=0)
     commands.add_parser("list-trials")
@@ -78,6 +80,11 @@ def dispatch(command, args, meta):
         return inspect_dataset(X, y, meta, **args)
     if command == "submit":
         return submit_trial(X, y, meta, records, **args)
+    baseline = args.get("baseline")
+    if baseline == "starter" and not replay.START.exists():
+        raise ValueError("No starter exists in the seed round; omit --baseline")
+    if baseline not in (None, "starter") and baseline not in records:
+        raise ValueError(f"Unknown baseline trial: {baseline}")
     result = replay.evaluate_policy(X, y, meta, records, **args)
     trial = result["trial"]
     records[trial] = json.loads((LEDGER.parent / trial / "trial.json").read_text())

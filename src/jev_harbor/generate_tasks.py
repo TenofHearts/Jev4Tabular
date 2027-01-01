@@ -13,6 +13,7 @@ from jev_tabular.data import scalar
 from jev_tabular.tasks import TABARENA_REVISION, discover, load_task
 
 ROSTER = Path("configs/hl-agent-gpt-6-astra-subset-23.yaml")
+HL_TIMEOUT = 12600  # Nine sequential sessions, independent verification and setup.
 TEST = """#!/usr/bin/env bash
 set -euo pipefail
 test ! -L /logs/verifier
@@ -89,7 +90,8 @@ def write_task(root, mode, job, split, hosts, timeout):
     script.write_text(TEST)
     script.chmod(0o755)
     (task / "task.toml").write_text(config)
-    (data.parent / "Dockerfile").write_text(f"""FROM jev-{mode}-harbor:v1
+    tag = "v2" if mode == "hl" else "v1"
+    (data.parent / "Dockerfile").write_text(f"""FROM jev-{mode}-harbor:{tag}
 USER root
 COPY --chown=root:agent data/ /data/
 RUN chown root:agent /data && chmod 0550 /data && chmod 0440 /data/*
@@ -113,7 +115,7 @@ Leave time for refit and verification.
     return task
 
 
-def generate(mode, roster, output_dir, allowed_hosts, ml_timeout=660, hl_timeout=9000):
+def generate(mode, roster, output_dir, allowed_hosts, ml_timeout=660, hl_timeout=HL_TIMEOUT):
     selection = (
         Selection(datasets=["diabetes"], splits=["r0f0"])
         if roster == "smoke"
@@ -139,6 +141,6 @@ if __name__ == "__main__":
     parser.add_argument("--output-dir", type=Path, default=Path("harbor_tasks"))
     parser.add_argument("--allowed-hosts", nargs="+", required=True)
     parser.add_argument("--ml-timeout", type=int, default=660)
-    parser.add_argument("--hl-timeout", type=int, default=9000)
+    parser.add_argument("--hl-timeout", type=int, default=HL_TIMEOUT)
     for path in generate(**vars(parser.parse_args())):
         print(path)

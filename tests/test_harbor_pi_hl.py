@@ -16,6 +16,8 @@ class FakeEnvironment:
         self.active = self.peak = 0
         self.uploads = {}
         self.outcomes = {}
+        self.fallbacks = set()
+        self.protocol = "harbor-pi-hl-v2"
         self.verify_timeouts = []
         self.hosts = ["example.org", "api.openai.com", "api.anthropic.com"]
         self.network_policy = SimpleNamespace(network_mode="allowlist", allowed_hosts=self.hosts)
@@ -31,6 +33,8 @@ class FakeEnvironment:
     async def exec(self, command, user, env=None, cwd=None, timeout_sec=None):
         self.commands.append(command)
         out = ""
+        if "jev-hl --protocol" in command:
+            out = self.protocol
         if "cat /data/" in command:
             out = json.dumps(
                 {"cv_metric": self.metric, "eval_timeout_seconds": 65, "allowed_hosts": self.hosts}
@@ -54,7 +58,8 @@ class FakeEnvironment:
             if key not in self.scores:
                 raise RuntimeError("bad bundle")
             score, size = self.scores[key]
-            out = json.dumps({"cv_score": score, "bundle_bytes": size})
+            source = "fallback" if key in self.fallbacks else "explicit"
+            out = json.dumps({"cv_score": score, "bundle_bytes": size, "submission_source": source})
         return SimpleNamespace(return_code=0, stdout=out, stderr="")
 
 
@@ -115,6 +120,16 @@ def test_portfolio_and_retention(agents, tmp_path, metric, winner):
     registry = env.uploads["/opt/pi-agent/models.json"]
     assert "dummy" not in registry
     assert not json.loads(registry)["providers"]["custom"]["models"][0]["compat"]["supportsStore"]
+
+
+def test_reject_old_image_before_session(agents, tmp_path):
+    _, HL, Context = agents
+    env = FakeEnvironment("roc_auc", {})
+    env.protocol = "harbor-pi-hl-v1"
+    agent = HL(logs_dir=tmp_path, model_name="openai/test")
+    with pytest.raises(RuntimeError, match="Expected harbor-pi-hl-v2"):
+        asyncio.run(agent.run("test", env, Context()))
+    assert not env.sessions and not env.stages
 
 
 def test_failed_seed(agents, tmp_path):
@@ -260,9 +275,14 @@ def test_timeout_after_submission(agents, tmp_path):
     env = FakeEnvironment("roc_auc", {"seed/seed": (0.5, 10), "round_1/cand_0": (0.8, 9)})
     env.outcomes = {"/work/tournament/round_1/cand_0": (124, "timeout"), "/work": (124, "timeout")}
     agent = HL(**kwargs, hl_rounds=1, hl_candidates_per_round=1)
-    assert agent.options.max_turns == 32
+    assert agent.options.max_turns is None and agent.options.session_timeout_sec == 900
     asyncio.run(agent.run("test", env, Context()))
     assert env.verify_timeouts == [160, 160]
+    assert "/opt/pi-agent/max-turns.ts" not in env.uploads
+    for _, settings, cmd in env.sessions:
+        assert "--extension /opt/pi-agent/budget.ts" in cmd and "max-turns" not in cmd
+        assert "900 seconds" in settings["JEV_PROMPT"]
+    assert env.stages[-1]["protocol"] == "harbor-pi-hl-v2"
     assert env.stages[-1]["winner"] == "round_1/cand_0"
     assert env.stages[-1]["stages"][1]["candidates"][0]["session_stop"] == "timeout"
     agent = ML(**kwargs)
@@ -278,6 +298,8 @@ def test_timeout_after_submission(agents, tmp_path):
     ("message", "exception"),
     [
         ("429 rate limit exceeded", "ApiRateLimitError"),
+        ("503 overloaded", "ApiOverloadedError"),
+        ("API Error: 502 Bad Gateway", "UnknownApiError"),
         ("invalid_api_key", "AgentAuthenticationError"),
         ("insufficient_quota", "ApiUsageLimitError"),
         ("model_not_found", "ModelNotFoundError"),
@@ -384,3 +406,101 @@ echo '{{"type":"message_end","message":{{"role":"assistant","stopReason":"stop"}
     assert isinstance(agent._classify_exec_error("pi -p", failed), SessionTimeout)
     failed.stderr = "Killed"
     assert type(agent._classify_exec_error("pi -p", failed)) is NonZeroAgentExitCodeError
+
+    from harbor.agents.installed.base import ApiOverloadedError, ModelNotFoundError
+
+    failed.return_code = 1
+    failed.stderr = json.dumps(
+        {
+            "error": (
+                'API Error: 503: {"code":"model_not_found",'
+                '"message":"no distributor channel available"}'
+            )
+        }
+    )
+    assert isinstance(agent._classify_exec_error("pi -p", failed), ApiOverloadedError)
+    failed.stderr = json.dumps({"error": 'API Error: 404: {"code":"model_not_found"}'})
+    assert isinstance(agent._classify_exec_error("pi -p", failed), ModelNotFoundError)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node is needed for the Pi extension")
+def test_live_budget(agents, tmp_path):
+    from jev_harbor.agents.pi_common import budget_feedback
+
+    if subprocess.run(
+        ["node", "--experimental-strip-types", "-e", ""], capture_output=True, check=False
+    ).returncode:
+        pytest.skip("Host Node lacks --experimental-strip-types")
+    path = tmp_path / "budget.mts"
+    path.write_text(budget_feedback(900))
+    script = """
+import setup from "./budget.mts";
+setup({on(name, fn) {
+    if (name !== "tool_result") throw new Error(name);
+    for (const seconds of [0, 100.1, 903]) {
+        process.uptime = () => seconds;
+        console.log(JSON.stringify(fn({content: [{type:"text", text:"preserved"}]})));
+    }
+    for (const event of [undefined, {}, {content: null}, {content: []}, {content: "error"}]) {
+        const result = fn(event);
+        if (result.content.length !== 1 || !result.content[0].text.includes("0 seconds remaining"))
+            throw new Error("Missing or malformed budget feedback");
+    }
+}});
+"""
+    out = subprocess.check_output(
+        ["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+        cwd=tmp_path,
+        text=True,
+    )
+    for line, left in zip(out.splitlines(), [900, 799, 0], strict=True):
+        content = json.loads(line)["content"]
+        assert content[0]["text"] == "preserved"
+        assert f"{left} seconds remaining" in content[1]["text"]
+
+
+@pytest.mark.parametrize(("metric", "gain"), [("roc_auc", 0.1), ("rmse", -0.1), ("log_loss", -0.1)])
+def test_fallback_requires_strict_verified_improvement(agents, tmp_path, metric, gain):
+    _, HL, Context = agents
+    scores = {"seed/seed": (0.5, 100)}
+    scores.update({f"round_1/cand_{i}": (0.5 - gain, 1) for i in range(4)})
+    scores["round_1/cand_1"] = (0.5, 1)  # A smaller tied fallback must not win.
+    scores["round_2/cand_0"] = (0.5 + gain, 200)
+    scores["round_2/cand_1"] = (0.5 - gain, 1)
+    env = FakeEnvironment(metric, scores)
+    env.fallbacks = set(scores)
+    for key in env.fallbacks:
+        env.outcomes[f"/work/tournament/{key}"] = (124, "timeout")
+    agent = HL(logs_dir=tmp_path, model_name="openai/test", extra_env={"OPENAI_API_KEY": "dummy"})
+    asyncio.run(agent.run("test", env, Context()))
+    _, first, second = env.stages[-1]["stages"]
+    assert first["winner"] == "seed/seed"
+    assert all(r["retained_starter_key"] == "seed/seed" for r in first["candidates"])
+    assert first["candidates"][0]["cv_score"] == 0.5 - gain
+    assert second["winner"] == "round_2/cand_0"
+    assert "retained_starter_key" not in second["candidates"][0]
+    assert sum("cp -r /var/lib/jev/seed/seed /start" in cmd for cmd in env.commands) == 2
+    assert not any("-m jev_harbor.reverify /var/lib/jev/round_1" in cmd for cmd in env.commands)
+
+
+def test_budget_transcript_check(tmp_path):
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts/check_hl_budget.py"
+    log = tmp_path / "seed_seed.jsonl"
+    marker = "[Benchmark budget: 885 seconds remaining]"
+
+    def message(role):
+        return json.dumps(
+            {
+                "type": "message_end",
+                "message": {"role": role, "content": [{"type": "text", "text": "\n" + marker}]},
+            }
+        )
+
+    log.write_text(message("assistant") + "\n" + message("user") + "\n")
+    cmd = [sys.executable, str(script), str(log)]
+    assert subprocess.run(cmd, check=False).returncode != 0
+    log.write_text("plain stderr\n" + message("toolResult") + "\n")
+    assert marker in subprocess.check_output(cmd, text=True)

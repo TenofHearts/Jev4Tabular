@@ -26,12 +26,13 @@ def test_task_layout(harbor_split, monkeypatch, tmp_path):
         assert cfg.agent.allowed_hosts == hosts
         assert cfg.agent.network_mode == "allowlist" and cfg.verifier.network_mode == "no-network"
         assert cfg.agent.user == "agent" and cfg.verifier.user == "root"
-        assert cfg.agent.timeout_sec == (660 if ml else 9000)
+        assert cfg.agent.timeout_sec == (660 if ml else 12600)
         assert cfg.environment.memory_mb == (8192 if ml else 6144)
         instruction = (task / "instruction.md").read_text()
         assert ("ml-modeling" if ml else "hl-hypothesis") in instruction
-        assert "9000 seconds" not in instruction and "660 seconds" not in instruction
+        assert "12600 seconds" not in instruction and "660 seconds" not in instruction
         dockerfile = (task / "environment/Dockerfile").read_text()
+        assert dockerfile.startswith("FROM jev-ml-harbor:v1" if ml else "FROM jev-hl-harbor:v2")
         assert (
             "root:agent" in dockerfile and "chmod 0550" in dockerfile and "chmod 0440" in dockerfile
         )

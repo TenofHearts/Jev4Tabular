@@ -130,7 +130,9 @@ def test_independent_replay_and_starter(candidate, tmp_path):
         assert np.allclose(arrays["predictions"], 0.5)
     assert verify("hl", frozen / "submission", c.tests, tmp_path / "logs", c.data)["reward"] == 0.5
     path.write_bytes((frozen / "submission/manifest.json").read_bytes())
-    assert reverify(c.meta, c.data, c.work, frozen, tmp_path / "second") == checked
+    assert checked["submission_source"] == "explicit"
+    retained = reverify(c.meta, c.data, c.work, frozen, tmp_path / "second")
+    assert retained == {**checked, "submission_source": "starter", "selected_trial": "starter"}
     Path("submission/artifacts/model.joblib").write_bytes(b"forged")
     with pytest.raises(ValueError, match="Starter modified"):
         reverify(c.meta, c.data, c.work, frozen, tmp_path / "third")
@@ -221,6 +223,25 @@ def test_internal_command_denied(monkeypatch):
         cli_hl.dispatch("_reverify-candidate", {}, {})
 
 
+def test_eval_policy_validates_baseline_before_cv(harbor_split, capfd):
+    Path("policy.py").write_text(POLICY)
+    status = run(
+        cli_hl.parser(),
+        cli_hl.dispatch,
+        ["eval-policy", "--factory", "policy:make", "--name", "seed", "--baseline", "starter"],
+    )
+    out = json.loads(capfd.readouterr().out)
+    assert status == 1 and "omit --baseline" in out["error"]
+    assert not Path("trials/t_001").exists()
+    status = run(
+        cli_hl.parser(),
+        cli_hl.dispatch,
+        ["eval-policy", "--factory", "policy:make", "--name", "seed", "--baseline", "t_999"],
+    )
+    out = json.loads(capfd.readouterr().out)
+    assert status == 1 and "Unknown baseline trial" in out["error"]
+
+
 def test_submit_read_only_starter(candidate, tmp_path, monkeypatch):
     starter = tmp_path / "starter"
     reverify(candidate.meta, candidate.data, candidate.work, verified_dir=starter)
@@ -238,3 +259,162 @@ def test_submit_read_only_starter(candidate, tmp_path, monkeypatch):
         ]
         == 0.5
     )
+
+
+PERFECT = POLICY.replace(
+    "return np.tile([1-self.q, self.q], (len(X), 1))",
+    'x = np.nan_to_num(X["x"].to_numpy())\n        return np.column_stack([1-x, x])',
+)
+
+
+def evaluate(meta, code):
+    Path("policy.py").write_text(code)
+    return cli_hl.dispatch("eval-policy", {"factory": "policy:make", "name": "test"}, meta)
+
+
+def test_prefer_explicit_over_better_unsubmitted(candidate, tmp_path):
+    c = candidate
+    assert evaluate(c.meta, PERFECT)["cv_score"] == 1
+    Path("report.md").write_text("Written after submission")
+    frozen = tmp_path / "verified"
+    result = reverify(c.meta, c.data, c.work, verified_dir=frozen)
+    assert result["cv_score"] == 0.5
+    assert result["selected_trial"] == "t_001"
+    assert result["fallback_attempts"] == 0
+    assert (frozen / "handoff/report.md").read_text() == "Written after submission"
+    Path("submission/artifacts/model.joblib").unlink()
+    with pytest.raises(FileNotFoundError):
+        reverify(c.meta, c.data, c.work, verified_dir=tmp_path / "not-recovered")
+
+
+@pytest.mark.parametrize("metric", ["roc_auc", "log_loss"])
+def test_fallback_order_and_replay(harbor_split, tmp_path, metric):
+    c = harbor_split
+    meta = dict(c.meta, cv_metric=metric)
+    evaluate(meta, POLICY)
+    evaluate(meta, PERFECT)
+    evaluate(meta, PERFECT)
+    Path("policy.py").write_text("invalid")
+    Path("trials/ledger.json").write_text("broken")
+    for trial in ["t_001", "t_002", "t_003"]:
+        path = Path("trials") / trial / "trial.json"
+        record = json.loads(path.read_text())
+        record["cv_score"] = 123
+        path.write_text(json.dumps(record))
+    Path("ideas.md").write_text("idea")
+    Path("freeze.md").symlink_to("ideas.md")
+    frozen = tmp_path / "verified"
+    result = reverify(meta, c.data, c.work, verified_dir=frozen)
+    assert result["submission_source"] == "fallback"
+    assert result["selected_trial"] == "t_002"
+    assert result["fallback_attempts"] == 1 and result["evaluated_trials"] == 3
+    assert result["cv_score"] == pytest.approx(1 if metric == "roc_auc" else 0)
+    assert result["present_artifacts"] == ["ideas.md"]
+    assert (frozen / "handoff/policy.py").read_text() == PERFECT
+    assert (frozen / "submission/artifacts/model.joblib").is_file()
+    if metric == "roc_auc":
+        assert (
+            verify("hl", frozen / "submission", c.tests, tmp_path / "logs", c.data)["reward"] == 1
+        )
+
+
+def test_fallback_skips_pickle_and_probe_failures(harbor_split, tmp_path):
+    c = harbor_split
+    local = PERFECT.replace("return Model()", "class Local(Model): pass\n    return Local()")
+    evaluate(c.meta, local)
+    evaluate(c.meta, PERFECT.replace('np.nan_to_num(X["x"].to_numpy())', 'X["x"].to_numpy()'))
+    evaluate(c.meta, POLICY)
+    result = reverify(c.meta, c.data, c.work, verified_dir=tmp_path / "verified")
+    assert result["selected_trial"] == "t_003" and result["fallback_attempts"] == 3
+    assert [entry["trial"] for entry in result["fallback_rejections"]] == ["t_001", "t_002"]
+    assert "PicklingError" in result["fallback_rejections"][0]["reason"]
+    assert "finite predictions" in result["fallback_rejections"][1]["reason"]
+
+
+def test_fallback_invalid_or_incomplete(harbor_split, tmp_path):
+    c = harbor_split
+    verified = tmp_path / "verified"
+    assert reverify(c.meta, c.data, c.work, verified_dir=verified)["submission_source"] == "none"
+    evaluate(c.meta, POLICY)
+    evaluate(c.meta, POLICY)
+    Path("trials/t_001/policy.py").write_text("changed")
+    Path("trials/t_002/oof.npz").write_bytes(b"bad")
+    Path("trials/t_003").mkdir()
+    Path("trials/t_004").symlink_to("t_001")
+    result = reverify(c.meta, c.data, c.work, verified_dir=verified)
+    assert "error" in result and not verified.exists()
+    assert result["fallback_attempts"] == 0 and result["evaluated_trials"] == 2
+    assert len(result["fallback_rejections"]) == 2
+    Path("submission").symlink_to("missing")
+    with pytest.raises(ValueError, match="regular submission"):
+        reverify(c.meta, c.data, c.work, verified_dir=verified)
+
+
+def test_shared_fallback_deadline(harbor_split, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from jev_harbor import reverify as verifier
+
+    c = harbor_split
+    evaluate(c.meta, POLICY)
+    evaluate(c.meta, POLICY)
+    now = 0
+
+    def fail(*args):
+        nonlocal now
+        now += 390
+        raise ValueError("slow policy")
+
+    monkeypatch.setattr(verifier, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(verifier, "replay_and_refit", fail)
+    result = reverify(c.meta, c.data, c.work, verified_dir=tmp_path / "verified")
+    assert result["fallback_attempts"] == 1
+    assert "deadline" in result["error"]
+
+
+def test_fallback_replays_even_with_matching_oof_digest(harbor_split, tmp_path):
+    c = harbor_split
+    evaluate(c.meta, POLICY)
+    trial = c.work / "trials/t_001"
+    x = c.split[0]["x"].to_numpy(dtype=float)
+    np.savez(trial / "oof.npz", predictions=np.column_stack([1 - x, x]))
+    record = json.loads((trial / "trial.json").read_text())
+    record["oof_digest"] = hashlib.sha256((trial / "oof.npz").read_bytes()).hexdigest()
+    (trial / "trial.json").write_text(json.dumps(record))
+    frozen = tmp_path / "verified"
+    result = reverify(c.meta, c.data, c.work, verified_dir=frozen)
+    assert result["cv_score"] == 0.5
+    assert result["oof_digest"] != record["oof_digest"]
+    with np.load(frozen / "handoff/oof.npz", allow_pickle=False) as archive:
+        assert np.allclose(archive["predictions"], 0.5)
+
+
+def test_hl_protocol_flag(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli_hl.parser().parse_args(["--protocol"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == "harbor-pi-hl-v2"
+
+
+def test_fallback_skips_malformed_factory(harbor_split, tmp_path):
+    c = harbor_split
+    evaluate(c.meta, POLICY)
+    evaluate(c.meta, PERFECT)
+    path = Path("trials/t_002/trial.json")
+    path.write_text(json.dumps({**json.loads(path.read_text()), "factory": None}))
+    result = reverify(c.meta, c.data, c.work, verified_dir=tmp_path / "verified")
+    assert result["selected_trial"] == "t_001"
+    assert [r["trial"] for r in result["fallback_rejections"]] == ["t_002"]
+
+
+def test_explicit_rerun_of_fallback_starter(harbor_split, tmp_path):
+    c = harbor_split
+    evaluate(c.meta, POLICY)
+    starter = tmp_path / "starter"
+    assert reverify(c.meta, c.data, c.work, verified_dir=starter)["submission_source"] == "fallback"
+
+    # Same frozen trial ID, code and OOF, but explicitly submitted this time.
+    cli_hl.dispatch("submit", {"trial": "t_001"}, c.meta)
+    result = reverify(c.meta, c.data, c.work, starter, tmp_path / "rerun")
+    assert result["submission_source"] == "explicit"
+    assert result["selected_trial"] == "t_001"

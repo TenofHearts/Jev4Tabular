@@ -594,7 +594,7 @@ uv run --no-sync pytest tests/test_harbor_*.py
 uv run --no-sync python -m unittest discover -s tests
 uv run --no-sync ruff check src tests
 docker build -f docker/ml-harbor/Dockerfile -t jev-ml-harbor:v1 .
-docker build -f docker/hl-harbor/Dockerfile -t jev-hl-harbor:v1 .
+docker build -f docker/hl-harbor/Dockerfile -t jev-hl-harbor:v2 .
 uv run --no-sync python -m jev_harbor.generate_tasks --mode both \
   --roster smoke --output-dir harbor_tasks --allowed-hosts api.token-link.shop
 ```
@@ -604,7 +604,7 @@ key. Pi and its bash tool can access that key and training rows. Each task
 allows only the specified API hosts during the agent phase. The agent checks the
 resolved endpoint and Harbor's active network policy against the hostnames saved
 at task generation. The offline verifier receives test files after that phase.
-After rebuilding `jev-ml-harbor:v1` or `jev-hl-harbor:v1`, add `--force-build` to
+After rebuilding `jev-ml-harbor:v1` or `jev-hl-harbor:v2`, add `--force-build` to
 the next `harbor run` for the affected tasks to refresh their thin task images.
 Do the same after regenerating task data.
 
@@ -627,8 +627,8 @@ hostnames. Custom endpoints accept `--ak base_url=...`, `--ak api_key_env=NAME`,
 `--ak model_api=openai-responses` (default `openai-completions`),
 `--ak max_tokens=8192`, `--ak supports_developer_role=true` and
 `--ak supports_store=true`. Both compatibility flags default to false.
-The per-session turn limits match the original runs at 40 for ML and 32 for HL.
-Override either with `--ak max_turns=N`.
+ML uses 40 turns by default. HL uses a wall-clock deadline with remaining
+seconds on tool results. Set an optional turn cap with `--ak max_turns=N`.
 
 After auditing the smoke results, generate `--roster subset-23` using the same
 command and run one mode at a time with `-p harbor_tasks/ml` or
@@ -648,7 +648,7 @@ passes each worker its inputs directly, keeping training files and held-out
 labels out of reach during CV and inference.
 
 Session timeouts default to 600s ML and 900s HL (`--ak session_timeout_sec=N`).
-The generator defaults to `--ml-timeout 660` and `--hl-timeout 9000`. Leave
+The generator defaults to `--ml-timeout 660` and `--hl-timeout 12600`. Leave
 headroom above the session budgets for setup, handoffs and verification.
 Regenerate existing tasks to pick up the saved allowlist and data permissions.
 
@@ -660,3 +660,43 @@ official scorer to 1e-9. Regression RMSE ratio uses the constant training-mean
 predictor. The export preserves original test indices for `scripts/compare_runs.py`.
 Native JSONL, ATIF trajectories and token totals are in the Harbor trial logs.
 Exported `requests.json` is empty because Pi has no Jev request records.
+
+### HL paper runs with Pi v2
+
+Use the project environment above and export `OPENAI_API_KEY` and
+`OPENAI_BASE_URL` for the custom endpoint. Run each step separately.
+
+```sh
+bash scripts/harbor_hl_v2.sh prepare
+bash scripts/harbor_hl_v2.sh smoke
+# Inspect jobs/hl-v2-smoke-*/*/agent/tournament.json before launching the sweep.
+bash scripts/harbor_hl_v2.sh sweep
+bash scripts/harbor_hl_v2.sh export
+```
+
+Preparation builds the v2 base image and writes a separate roster to
+`harbor_tasks/v2/hl`. Smoke runs three seed sessions and one nine-session
+tournament. Move previous smoke job directories aside before repeating the run.
+The launcher rejects existing smoke jobs and checks only these four jobs for a
+budget message in a Pi tool result. Repeat just that check with
+`bash scripts/harbor_hl_v2.sh check-budget`.
+Sweep runs GPT-6, Claude and Gemini sequentially with three
+concurrent datasets, one candidate at a time. Append a single model ID
+(`gpt-6-astra`, `claude-opus-5-5` or `gemini-4-neon`) to `sweep` or `export`
+to target just that model. Each model has 900 seconds per Pi session and
+12,600 seconds per dataset. No model-specific multiplier applies.
+
+An explicit submission takes priority, including the starter. An invalid
+explicit submission fails verification. Only a missing submission triggers
+recovery. The host ranks frozen trials by mean fold score from their saved
+out-of-fold predictions, breaking ties by numeric trial ID. It tries them in
+order until one passes independent CV replay, refit and inference checks.
+All attempts share the 390-second candidate verification ceiling. Only replayed
+scores or verified starter scores enter the tournament. In later rounds,
+a fallback must strictly improve the starter's verified CV. Otherwise the
+original starter competes in its place, even if the tied fallback is smaller.
+The log keeps the recovered trial's metrics and records `retained_starter_key`
+when this substitution occurs. Explicit submissions remain eligible as chosen.
+The launcher allows up to three Harbor retries for transient and unclassified
+provider errors, including `UnknownApiError`.
+Keep the tasks in place for export with the official scorer.

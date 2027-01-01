@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.installed.base import (
     AgentAuthenticationError,
+    ApiOverloadedError,
     ApiRateLimitError,
     ApiUsageLimitError,
     ErrorPattern,
@@ -67,6 +68,20 @@ def turn_guard(limit):
       process.stderr.write('{{"type":"jev_turn_limit"}}\\n');
       ctx.abort();
     }}
+  }});
+}}
+"""
+
+
+def budget_feedback(seconds):
+    # A new Pi process starts under GNU timeout for every candidate. Its monotonic
+    # uptime includes inference and tool latency, even before the first tool call.
+    return f"""export default function (pi: any) {{
+  pi.on("tool_result", (event: any) => {{
+    const content = Array.isArray(event?.content) ? event.content : [];
+    const left = Math.max(0, Math.floor({seconds} - process.uptime()));
+    const text = "\\n[Benchmark budget: " + left + " seconds remaining]";
+    return {{content: [...content, {{type: "text", text}}]}};
   }});
 }}
 """
@@ -145,6 +160,7 @@ class InstalledPi(Pi):
         ErrorPattern(r"(?:^|HTTP |API Error: )429\b|rate_limit_exceeded", ApiRateLimitError),
         ErrorPattern(r"(?:^|HTTP |API Error: )401\b|no api key found", AgentAuthenticationError),
         ErrorPattern(r"model_not_found|model .{0,100} not found", ModelNotFoundError),
+        ErrorPattern(r"(?m)(?:^|HTTP |API Error: )503\b.*", ApiOverloadedError),
     ]
     options_model = Options
     capabilities = AgentCapabilities(base_url=True, reasoning_effort=True, atif=True)
@@ -242,6 +258,12 @@ class InstalledPi(Pi):
             if self.provider not in native:
                 raise ValueError("Custom providers require base_url or OPENAI_BASE_URL")
             self.credentials = {native[self.provider]: secret}
+        if self.mode == "hl":
+            await upload(
+                environment,
+                "/opt/pi-agent/budget.ts",
+                budget_feedback(self.options.session_timeout_sec),
+            )
         if self.options.max_turns:
             await upload(
                 environment,
@@ -275,6 +297,8 @@ class InstalledPi(Pi):
         ]
         if self.options.reasoning_effort:
             args.extend(["--thinking", self.options.reasoning_effort])
+        if self.mode == "hl":
+            args.extend(["--extension", "/opt/pi-agent/budget.ts"])
         if self.options.max_turns:
             args.extend(["--extension", "/opt/pi-agent/max-turns.ts"])
             prompt += f"\nComplete the task within {self.options.max_turns} model turns."
